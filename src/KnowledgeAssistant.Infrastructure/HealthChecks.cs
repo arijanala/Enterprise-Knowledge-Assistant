@@ -8,13 +8,17 @@ namespace KnowledgeAssistant.Infrastructure;
 
 public static class HealthCheckExtensions
 {
-    public static IServiceCollection AddKnowledgeHealthChecks(this IServiceCollection services)
+    /// <param name="includeLlm">
+    /// The worker never calls the LLM, so it excludes the OpenCode probe. The API includes it.
+    /// </param>
+    public static IServiceCollection AddKnowledgeHealthChecks(this IServiceCollection services, bool includeLlm = true)
     {
-        services.AddHealthChecks()
+        var builder = services.AddHealthChecks()
             .AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
             .AddCheck<QdrantHealthCheck>("qdrant", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
-            .AddCheck<EmbeddingHealthCheck>("embedding", tags: ["ready"], timeout: TimeSpan.FromSeconds(15))
-            .AddCheck<OpenCodeHealthCheck>("opencode", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
+            .AddCheck<EmbeddingHealthCheck>("embedding", tags: ["ready"], timeout: TimeSpan.FromSeconds(15));
+        if (includeLlm)
+            builder.AddCheck<OpenCodeHealthCheck>("opencode", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
         return services;
     }
 }

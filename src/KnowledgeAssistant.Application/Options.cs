@@ -25,8 +25,14 @@ public sealed class RetrievalOptions
 public sealed class OpenCodeOptions
 {
     public const string SectionName = "OpenCode";
-    public string Executable { get; set; } = "opencode";
+    /// <summary>Optional executable override. Empty auto-resolves PATH, OPENCODE_CLI_PATH, or the npm install.</summary>
+    public string Executable { get; set; } = "";
     public string? Model { get; set; }
+    public string Format { get; set; } = "json";
+    public string LogLevel { get; set; } = "ERROR";
+    public bool NoColor { get; set; } = true;
+    /// <summary>Empty creates and cleans a per-request temporary working directory.</summary>
+    public string WorkingDirectory { get; set; } = "";
     public int TimeoutSeconds { get; set; } = 90;
     public int MaxConcurrency { get; set; } = 2;
     public int MaxOutputChars { get; set; } = 64 * 1024;

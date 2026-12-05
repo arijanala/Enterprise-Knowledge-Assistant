@@ -50,6 +50,16 @@ embeddings; OpenCode runs a configurable free/local model.
 
 Prerequisites: .NET 10 SDK, Docker Compose, and OpenCode with a free/local model.
 
+The PowerShell launcher starts the dependencies, waits for PostgreSQL/Qdrant/embeddings, builds Release, applies EF migrations, and starts the API and worker in the background. Configure OpenCode first, then run:
+
+```powershell
+.\run.ps1 -OpenCodeModel "your-free-local-model"
+```
+
+Logs are written under `data/run`. Stop the API and worker with `.\run.ps1 -Stop`; stop them and the Compose services with `.\run.ps1 -Stop -StopInfrastructure`. The launcher requires the `dotnet-ef` global tool (`dotnet tool install --global dotnet-ef --version 10.0.4`) unless you pass `-SkipMigration`.
+
+To run dependencies manually instead:
+
 1. Start dependencies:
 
    ```powershell

@@ -19,8 +19,8 @@ public static class ServiceCollectionExtensions
                 "Retrieval limits or prompt version are invalid.")
             .ValidateOnStart();
         services.AddOptions<OpenCodeOptions>().Bind(configuration.GetSection(OpenCodeOptions.SectionName))
-            .Validate(o => o.TimeoutSeconds is >= 5 and <= 600 && o.MaxConcurrency is >= 1 and <= 16 && o.MaxOutputChars > 0,
-                "OpenCode timeout, concurrency or output limit is invalid.")
+            .Validate(o => o.TimeoutSeconds is >= 5 and <= 600 && o.MaxConcurrency is >= 1 and <= 16 && o.MaxOutputChars > 0 && (o.Format.Equals("json", StringComparison.OrdinalIgnoreCase) || o.Format.Equals("text", StringComparison.OrdinalIgnoreCase)),
+                "OpenCode timeout, concurrency, output limit or format is invalid.")
             .ValidateOnStart();
         services.AddOptions<StorageOptions>().Bind(configuration.GetSection(StorageOptions.SectionName));
         services.AddOptions<QdrantOptions>().Bind(configuration.GetSection(QdrantOptions.SectionName))

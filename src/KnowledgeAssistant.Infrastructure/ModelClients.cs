@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using KnowledgeAssistant.Application;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -53,9 +56,8 @@ public sealed class BgeEmbeddingClient(
 }
 
 /// <summary>
-/// Bounded OpenCode CLI adapter. Process invocation, timeouts, output limits, cancellation and
-/// error mapping stay in this infrastructure type; application handlers only see ILlmClient.
-/// The prompt is passed as a single argument, so it never appears in a shell command line.
+/// Bounded OpenCode CLI adapter. Prompts go over stdin, output is parsed from JSONL, and all
+/// process lifecycle/error handling stays in infrastructure.
 /// </summary>
 public sealed class OpenCodeCliClient(
     IOptions<OpenCodeOptions> options,
@@ -72,48 +74,90 @@ public sealed class OpenCodeCliClient(
         await _slots.WaitAsync(ct);
         try
         {
-            var executable = string.IsNullOrWhiteSpace(options.Value.Executable) ? "opencode" : options.Value.Executable;
+            var executable = ResolveExecutable(options.Value.Executable);
             var prompt = request.BuildPrompt();
-            using var process = new Process { StartInfo = BuildStartInfo(executable, model, prompt) };
+            var configuredDirectory = options.Value.WorkingDirectory;
+            var ownsDirectory = string.IsNullOrWhiteSpace(configuredDirectory);
+            var workingDirectory = ownsDirectory
+                ? Path.Combine(Path.GetTempPath(), "aegis-opencode-" + Guid.NewGuid().ToString("N"))
+                : Path.GetFullPath(configuredDirectory);
+            Directory.CreateDirectory(workingDirectory);
+            var process = new Process { StartInfo = BuildStartInfo(executable, model, workingDirectory) };
+            Task<(string Value, bool Truncated)>? stdoutTask = null;
+            Task<(string Value, bool Truncated)>? stderrTask = null;
             try
             {
-                if (!process.Start()) throw new LlmUnavailableException("LLM provider process did not start.");
-            }
-            catch (Exception ex) when (ex is not LlmUnavailableException)
-            {
-                throw new LlmUnavailableException("LLM provider process could not be started.", ex);
-            }
+                try
+                {
+                    if (!process.Start()) throw new LlmUnavailableException("LLM provider process did not start.");
+                }
+                catch (Exception ex) when (ex is not LlmUnavailableException)
+                {
+                    throw new LlmUnavailableException("LLM provider process could not be started.", ex);
+                }
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.TimeoutSeconds, 5, 600)));
-            var stdoutTask = ReadBoundedAsync(process.StandardOutput, options.Value.MaxOutputChars, timeout.Token);
-            var stderrTask = ReadBoundedAsync(process.StandardError, 4096, timeout.Token);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.TimeoutSeconds, 5, 600)));
+                stdoutTask = ReadBoundedAsync(process.StandardOutput, options.Value.MaxOutputChars, timeout.Token, () => Kill(process));
+                stderrTask = ReadBoundedAsync(process.StandardError, 4096, timeout.Token);
 
-            try
-            {
+                try
+                {
+                    await process.StandardInput.WriteAsync(prompt.AsMemory(), timeout.Token);
+                }
+                catch (IOException)
+                {
+                    // The process may exit before it consumes the complete prompt. Its exit
+                    // code and stderr below provide the useful failure classification.
+                }
+                finally
+                {
+                    try { process.StandardInput.Close(); } catch { }
+                }
+
                 await process.WaitForExitAsync(timeout.Token);
+                var (output, outputTruncated) = await stdoutTask;
+                var (error, _) = await stderrTask;
+
+                var detected = process.ExitCode != 0 ? DetectProviderFailure(error) : null;
+                if (detected is not null)
+                    throw new LlmUnavailableException(detected.Value.Message, statusCode: detected.Value.StatusCode);
+                if (outputTruncated)
+                    throw new LlmUnavailableException("LLM provider output exceeded the configured limit.", statusCode: (int)HttpStatusCode.BadGateway);
+                if (process.ExitCode != 0)
+                {
+                    logger.LogWarning("OpenCode exited with code {ExitCode}; stderr length {StderrLength}", process.ExitCode, error.Length);
+                    throw new LlmUnavailableException("LLM provider is unavailable.");
+                }
+
+                var answer = string.Equals(options.Value.Format, "json", StringComparison.OrdinalIgnoreCase)
+                    ? ParseOpenCodeJsonOutput(output)
+                    : output.Trim();
+                if (string.IsNullOrWhiteSpace(answer))
+                    throw new LlmUnavailableException("LLM provider returned no usable text.", statusCode: (int)HttpStatusCode.BadGateway);
+
+                logger.LogInformation("OpenCode generation completed using model {Model}", model);
+                return new LlmResponse(answer, model);
             }
             catch (OperationCanceledException)
             {
                 Kill(process);
+                    await WaitForExitBestEffortAsync(process);
+                    await ObserveOutputAsync(stdoutTask);
+                    await ObserveOutputAsync(stderrTask);
                 if (ct.IsCancellationRequested) throw;
                 throw new TimeoutException("OpenCode generation timed out.");
             }
-
-            var (output, outputTruncated) = await AwaitOutputAsync(stdoutTask);
-            var (error, _) = await AwaitOutputAsync(stderrTask);
-
-            if (outputTruncated)
-                throw new LlmUnavailableException("LLM provider output exceeded the configured limit.");
-            if (process.ExitCode != 0)
+            finally
             {
-                logger.LogWarning("OpenCode exited with code {ExitCode}; stderr length {StderrLength}", process.ExitCode, error.Length);
-                throw new LlmUnavailableException("LLM provider is unavailable.");
+                process.Dispose();
+                if (ownsDirectory)
+                {
+                    try { Directory.Delete(workingDirectory, recursive: true); }
+                    catch (IOException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
+                    catch (UnauthorizedAccessException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
+                }
             }
-            if (string.IsNullOrWhiteSpace(output))
-                throw new LlmUnavailableException("LLM provider returned an empty answer.");
-
-            return new LlmResponse(output.Trim(), model);
         }
         finally
         {
@@ -121,10 +165,12 @@ public sealed class OpenCodeCliClient(
         }
     }
 
-    private static ProcessStartInfo BuildStartInfo(string executable, string model, string prompt)
+    private ProcessStartInfo BuildStartInfo(string executable, string model, string workingDirectory)
     {
         var startInfo = new ProcessStartInfo(executable)
         {
+            WorkingDirectory = workingDirectory,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -135,11 +181,22 @@ public sealed class OpenCodeCliClient(
         startInfo.ArgumentList.Add("run");
         startInfo.ArgumentList.Add("--model");
         startInfo.ArgumentList.Add(model);
-        startInfo.ArgumentList.Add(prompt);
+        startInfo.ArgumentList.Add("--format");
+        startInfo.ArgumentList.Add(options.Value.Format.ToLowerInvariant());
+        if (!string.IsNullOrWhiteSpace(options.Value.LogLevel))
+        {
+            startInfo.ArgumentList.Add("--log-level");
+            startInfo.ArgumentList.Add(options.Value.LogLevel.ToLowerInvariant());
+        }
+        if (options.Value.NoColor)
+        {
+            startInfo.Environment["NO_COLOR"] = "1";
+            startInfo.Environment["CLICOLOR"] = "0";
+        }
         return startInfo;
     }
 
-    private static async Task<(string Value, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct)
+    private static async Task<(string Value, bool Truncated)> ReadBoundedAsync(StreamReader reader, int maxChars, CancellationToken ct, Action? onLimitReached = null)
     {
         var sb = new StringBuilder();
         var buffer = new char[4096];
@@ -153,19 +210,89 @@ public sealed class OpenCodeCliClient(
                 var take = Math.Min(read, maxChars - sb.Length);
                 sb.Append(buffer, 0, take);
             }
+            if (total > maxChars && total - read <= maxChars) onLimitReached?.Invoke();
         }
         return (sb.ToString(), total > maxChars);
     }
 
-    private static async Task<(string Value, bool Truncated)> AwaitOutputAsync(Task<(string Value, bool Truncated)> task)
+    private static string ParseOpenCodeJsonOutput(string stdout)
     {
-        try { return await task; }
-        catch (OperationCanceledException) { return ("", false); }
+        var text = new StringBuilder();
+        foreach (var rawLine in stdout.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                var root = json.RootElement;
+                if (!root.TryGetProperty("type", out var type) || type.GetString() != "text" ||
+                    !root.TryGetProperty("part", out var part) || part.ValueKind != JsonValueKind.Object ||
+                    !part.TryGetProperty("type", out var partType) || partType.GetString() != "text" ||
+                    !part.TryGetProperty("text", out var value) || value.ValueKind != JsonValueKind.String)
+                    continue;
+                if (text.Length > 0) text.AppendLine();
+                text.Append(value.GetString());
+            }
+            catch (JsonException)
+            {
+                // Ignore non-JSON CLI diagnostics; provider details are classified from stderr.
+            }
+        }
+        return text.ToString().Trim();
+    }
+
+    private static (int StatusCode, string Message)? DetectProviderFailure(string stderr)
+    {
+        if (Regex.IsMatch(stderr, "free usage limit reached|rate.?limit|usage limit|\\b429\\b", RegexOptions.IgnoreCase))
+            return (429, "OpenCode provider rate limit reached. Try again later.");
+        if (Regex.IsMatch(stderr, "AI_APIAuthError|Unauthorized|\\b401\\b", RegexOptions.IgnoreCase))
+            return (503, "OpenCode provider authentication failed.");
+        if (Regex.IsMatch(stderr, "AI_APICallError|provider.*unavailable|\\b502\\b", RegexOptions.IgnoreCase))
+            return (502, "OpenCode provider could not complete the request.");
+        return null;
+    }
+
+    private static string ResolveExecutable(string configured)
+    {
+        var environmentPath = Environment.GetEnvironmentVariable("OPENCODE_CLI_PATH");
+        var isDefaultName = string.IsNullOrWhiteSpace(configured) || configured.Equals("opencode", StringComparison.OrdinalIgnoreCase) || configured.Equals("opencode.exe", StringComparison.OrdinalIgnoreCase);
+        if (!isDefaultName) return configured;
+        if (!string.IsNullOrWhiteSpace(environmentPath)) return environmentPath;
+
+        if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("APPDATA")))
+        {
+            var npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules");
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(npm, "@opencode", "cli", "bin", "opencode.exe"),
+                         Path.Combine(npm, "opencode-ai", "bin", "opencode.exe"),
+                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "opencode.exe")
+                     })
+                if (File.Exists(candidate)) return candidate;
+        }
+        return OperatingSystem.IsWindows() ? "opencode.exe" : "opencode";
     }
 
     private static void Kill(Process process)
     {
         try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
         catch { /* best effort; the process may have exited between the check and kill */ }
+    }
+
+    private static async Task WaitForExitBestEffortAsync(Process process)
+    {
+        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try { await process.WaitForExitAsync(grace.Token); }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private static async Task ObserveOutputAsync(Task<(string Value, bool Truncated)>? output)
+    {
+        if (output is null) return;
+        try { await output; }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
     }
 }

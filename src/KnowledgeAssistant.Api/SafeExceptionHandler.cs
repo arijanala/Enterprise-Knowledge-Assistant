@@ -20,7 +20,9 @@ public sealed class SafeExceptionHandler(ILogger<SafeExceptionHandler> logger) :
             ResourceNotFoundException => (StatusCodes.Status404NotFound, "Not found", (string?)null),
             KeyNotFoundException => (StatusCodes.Status404NotFound, "Not found", (string?)null),
             ConflictException conflict => (StatusCodes.Status409Conflict, "Conflict", conflict.Message),
-            LlmUnavailableException => (StatusCodes.Status503ServiceUnavailable, "Language model unavailable", "The language model provider is unavailable. Try again later."),
+            LlmUnavailableException llm when llm.StatusCode == StatusCodes.Status429TooManyRequests => (llm.StatusCode, "Provider rate limit exceeded", "The language model provider is rate limited. Try again later."),
+            LlmUnavailableException llm when llm.StatusCode == StatusCodes.Status502BadGateway => (llm.StatusCode, "Language model provider failed", "The language model provider could not complete the request."),
+            LlmUnavailableException llm => (llm.StatusCode is >= 400 and <= 599 ? llm.StatusCode : StatusCodes.Status503ServiceUnavailable, "Language model unavailable", "The language model provider is unavailable. Try again later."),
             EmbeddingUnavailableException => (StatusCodes.Status503ServiceUnavailable, "Embedding service unavailable", "The embedding service is unavailable. Try again later."),
             TimeoutException => (StatusCodes.Status504GatewayTimeout, "Generation timed out", "The language model request timed out."),
             HttpRequestException => (StatusCodes.Status503ServiceUnavailable, "Dependency unavailable", "A required service is unavailable. Try again later."),
@@ -37,6 +39,7 @@ public sealed class SafeExceptionHandler(ILogger<SafeExceptionHandler> logger) :
         if (context.Response.HasStarted) return true;
 
         context.Response.StatusCode = status;
+        if (status == StatusCodes.Status429TooManyRequests) context.Response.Headers.RetryAfter = "60";
         await context.Response.WriteAsJsonAsync(new ProblemDetails
         {
             Status = status,

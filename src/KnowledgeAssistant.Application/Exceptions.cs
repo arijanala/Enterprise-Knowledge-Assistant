@@ -9,8 +9,11 @@ public sealed class ResourceNotFoundException(string message) : Exception(messag
 /// <summary>A conflicting operation such as reindexing a document while it is being ingested.</summary>
 public sealed class ConflictException(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>The configured LLM process/provider failed or is unavailable. Maps to HTTP 503.</summary>
-public sealed class LlmUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
+/// <summary>The configured LLM process/provider failed or is unavailable. Defaults to HTTP 503.</summary>
+public sealed class LlmUnavailableException(string message, Exception? inner = null, int statusCode = 503) : Exception(message, inner)
+{
+    public int StatusCode { get; } = statusCode;
+}
 
 /// <summary>The embedding component is unavailable or returned an invalid vector. Maps to HTTP 503.</summary>
 public sealed class EmbeddingUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
