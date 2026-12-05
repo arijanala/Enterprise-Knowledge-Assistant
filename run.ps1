@@ -149,6 +149,7 @@ if (-not $SkipInfrastructure) {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker Compose is required. Install Docker Desktop and start its Linux container engine.' }
     & docker info *> $null
     Assert-NativeSuccess 'Checking Docker engine'
+    # Compose pulls missing images and starts every dependency, including this project's Qdrant.
     & docker compose -f $ComposeFile up -d
     Assert-NativeSuccess 'Starting infrastructure'
 
