@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+.env
+*.user
+*.suo
+data/
+TestResults/
+*.trx
+evaluation/results/*
+!evaluation/results/.gitkeep

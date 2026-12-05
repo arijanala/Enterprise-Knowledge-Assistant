@@ -1,0 +1,246 @@
+{
+  "realm": "aegis",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "roles": {
+    "realm": [
+      { "name": "employee", "description": "Can read documents granted to the employee role." },
+      { "name": "administrator", "description": "Tenant-wide document administration." }
+    ]
+  },
+  "groups": [
+    { "name": "engineering" },
+    { "name": "hr" },
+    { "name": "finance" },
+    { "name": "security" },
+    { "name": "legal" },
+    { "name": "operations" }
+  ],
+  "users": [
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.test",
+      "firstName": "Alice",
+      "lastName": "Engineer",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alice", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/engineering"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@example.test",
+      "firstName": "Bob",
+      "lastName": "People",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "bob", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/hr"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "33333333-3333-3333-3333-333333333333",
+      "username": "carol",
+      "enabled": true,
+      "email": "carol@example.test",
+      "firstName": "Carol",
+      "lastName": "Finance",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "carol", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/finance"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "44444444-4444-4444-4444-444444444444",
+      "username": "dave",
+      "enabled": true,
+      "email": "dave@example.test",
+      "firstName": "Dave",
+      "lastName": "Security",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "dave", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/security"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "55555555-5555-5555-5555-555555555555",
+      "username": "erin",
+      "enabled": true,
+      "email": "erin@example.test",
+      "firstName": "Erin",
+      "lastName": "Legal",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "erin", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/legal"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "66666666-6666-6666-6666-666666666666",
+      "username": "frank",
+      "enabled": true,
+      "email": "frank@example.test",
+      "firstName": "Frank",
+      "lastName": "Operations",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "frank", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/operations"],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "77777777-7777-7777-7777-777777777777",
+      "username": "admin",
+      "enabled": true,
+      "email": "admin@example.test",
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "admin", "temporary": false }],
+      "realmRoles": ["administrator", "employee"],
+      "groups": [],
+      "attributes": { "tenant_id": ["tenant-a"] }
+    },
+    {
+      "id": "88888888-8888-8888-8888-888888888888",
+      "username": "tenant-b-alice",
+      "enabled": true,
+      "email": "alice@tenant-b.example.test",
+      "firstName": "Alice",
+      "lastName": "TenantB",
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alice", "temporary": false }],
+      "realmRoles": ["employee"],
+      "groups": ["/engineering"],
+      "attributes": { "tenant_id": ["tenant-b"] }
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "knowledge-api",
+      "name": "Aegis Knowledge API",
+      "enabled": true,
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "tenant_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "tenant_id",
+            "claim.name": "tenant_id",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "knowledge-cli",
+      "name": "Aegis Knowledge development CLI",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost:*", "http://127.0.0.1:*"],
+      "webOrigins": ["+"],
+      "protocolMappers": [
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "tenant_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "tenant_id",
+            "claim.name": "tenant_id",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "userinfo.token.claim": "true",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "knowledge-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "knowledge-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

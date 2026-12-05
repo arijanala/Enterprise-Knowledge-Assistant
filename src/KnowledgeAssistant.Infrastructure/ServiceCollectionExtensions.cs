@@ -1,0 +1,99 @@
+using KnowledgeAssistant.Application;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace KnowledgeAssistant.Infrastructure;
+
+public static class ServiceCollectionExtensions
+{
+    public static IServiceCollection AddKnowledgeInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<IngestionOptions>().Bind(configuration.GetSection(IngestionOptions.SectionName))
+            .Validate(o => o.MaxFileBytes > 0 && o.ChunkSizeChars >= 200 && o.ChunkOverlapChars >= 0 && o.ChunkOverlapChars < o.ChunkSizeChars,
+                "Ingestion chunk and file limits are invalid.")
+            .ValidateOnStart();
+        services.AddOptions<RetrievalOptions>().Bind(configuration.GetSection(RetrievalOptions.SectionName))
+            .Validate(o => o.DefaultLimit > 0 && o.MaxLimit >= o.DefaultLimit && RagPromptBuilder.KnownVersions.Contains(o.PromptVersion),
+                "Retrieval limits or prompt version are invalid.")
+            .ValidateOnStart();
+        services.AddOptions<OpenCodeOptions>().Bind(configuration.GetSection(OpenCodeOptions.SectionName))
+            .Validate(o => o.TimeoutSeconds is >= 5 and <= 600 && o.MaxConcurrency is >= 1 and <= 16 && o.MaxOutputChars > 0,
+                "OpenCode timeout, concurrency or output limit is invalid.")
+            .ValidateOnStart();
+        services.AddOptions<StorageOptions>().Bind(configuration.GetSection(StorageOptions.SectionName));
+        services.AddOptions<QdrantOptions>().Bind(configuration.GetSection(QdrantOptions.SectionName))
+            .Validate(o => o.VectorSize > 0 && !string.IsNullOrWhiteSpace(o.CollectionName), "Qdrant configuration is invalid.")
+            .ValidateOnStart();
+        services.AddOptions<EmbeddingOptions>().Bind(configuration.GetSection(EmbeddingOptions.SectionName))
+            .Validate(o => o.Dimensions > 0 && !string.IsNullOrWhiteSpace(o.ModelId), "Embedding configuration is invalid.")
+            .ValidateOnStart();
+        services.AddOptions<WorkerOptions>().Bind(configuration.GetSection(WorkerOptions.SectionName));
+
+        var connection = configuration.GetConnectionString("Knowledge")
+                         ?? "Host=localhost;Database=knowledge;Username=knowledge;Password=local-development-only";
+        services.AddDbContext<KnowledgeDbContext>(o => o.UseNpgsql(connection));
+
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<IDocumentRepository, PostgresDocumentRepository>();
+        services.AddScoped<IOutboxStore, PostgresOutboxStore>();
+        services.AddScoped<OutboxDispatcher>();
+
+        services.AddSingleton<LocalFileDocumentStorage>();
+        services.AddSingleton<IDocumentStorage>(sp => sp.GetRequiredService<LocalFileDocumentStorage>());
+        services.AddSingleton<IDocumentTextExtractor, DocumentTextExtractor>();
+        services.AddSingleton<ITextChunker, TextChunker>();
+        services.AddHostedService<StorageInitializer>();
+
+        services.AddHttpClient<IEmbeddingClient, BgeEmbeddingClient>((sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<EmbeddingOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl);
+        }).AddStandardResilienceHandler(options =>
+        {
+            options.Retry.MaxRetryAttempts = 2;
+            options.Retry.Delay = TimeSpan.FromMilliseconds(250);
+            options.Retry.UseJitter = true;
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(15);
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(45);
+            options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(30);
+            options.CircuitBreaker.MinimumThroughput = 5;
+            options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(15);
+        });
+
+        services.AddHttpClient("qdrant", (sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<QdrantOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl);
+            if (!string.IsNullOrWhiteSpace(options.ApiKey)) client.DefaultRequestHeaders.Add("api-key", options.ApiKey);
+        }).AddStandardResilienceHandler(options =>
+        {
+            options.Retry.MaxRetryAttempts = 2;
+            options.Retry.Delay = TimeSpan.FromMilliseconds(200);
+            options.Retry.UseJitter = true;
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
+            options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(30);
+            options.CircuitBreaker.MinimumThroughput = 5;
+            options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(15);
+        });
+        services.AddScoped(sp => new QdrantVectorStore(
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("qdrant"),
+            sp.GetRequiredService<IEmbeddingClient>(),
+            sp.GetRequiredService<IOptions<QdrantOptions>>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<QdrantVectorStore>>()));
+        services.AddScoped<IVectorSearch>(sp => sp.GetRequiredService<QdrantVectorStore>());
+        services.AddScoped<IVectorAclWriter>(sp => sp.GetRequiredService<QdrantVectorStore>());
+        services.AddScoped<IVectorIndexWriter>(sp => sp.GetRequiredService<QdrantVectorStore>());
+
+        services.AddSingleton<ILlmClient, OpenCodeCliClient>();
+        services.AddHostedService<VectorStoreInitializer>();
+        services.AddScoped<AskQuestionHandler>();
+        services.AddScoped<DocumentUploadService>();
+        services.AddScoped<DocumentIngestionHandler>();
+        services.AddScoped<DocumentManagementService>();
+
+        return services;
+    }
+}

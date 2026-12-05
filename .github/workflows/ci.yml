@@ -1,0 +1,63 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore EnterpriseKnowledgeAssistant.sln
+
+      - name: Build
+        run: dotnet build EnterpriseKnowledgeAssistant.sln --no-restore --configuration Release
+
+      - name: Test
+        run: >
+          dotnet test EnterpriseKnowledgeAssistant.sln
+          --no-build
+          --configuration Release
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory TestResults
+
+      - name: Evaluation security gate
+        run: >
+          dotnet test tests/KnowledgeAssistant.EvaluationTests/KnowledgeAssistant.EvaluationTests.csproj
+          --no-build
+          --configuration Release
+
+      - name: Verify migrations are in sync
+        run: |
+          dotnet tool install --global dotnet-ef --version 10.0.4
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          dotnet ef migrations has-pending-model-changes \
+            --project src/KnowledgeAssistant.Infrastructure \
+            --startup-project src/KnowledgeAssistant.Infrastructure
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults
+          if-no-files-found: ignore
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose -f infrastructure/docker-compose.yml config --quiet

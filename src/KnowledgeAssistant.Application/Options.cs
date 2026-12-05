@@ -1,0 +1,68 @@
+namespace KnowledgeAssistant.Application;
+
+public sealed class IngestionOptions
+{
+    public const string SectionName = "Ingestion";
+    public long MaxFileBytes { get; set; } = 25 * 1024 * 1024;
+    public int ChunkSizeChars { get; set; } = 1200;
+    public int ChunkOverlapChars { get; set; } = 200;
+    public int MaxChunksPerDocument { get; set; } = 2000;
+    public int EmbeddingConcurrency { get; set; } = 4;
+    public int MaxAttempts { get; set; } = 5;
+    public int RetryDelaySeconds { get; set; } = 30;
+    public int ProcessingLeaseSeconds { get; set; } = 900;
+    public string[] AllowedExtensions { get; set; } = [".pdf", ".docx", ".txt", ".md"];
+}
+
+public sealed class RetrievalOptions
+{
+    public const string SectionName = "Retrieval";
+    public int DefaultLimit { get; set; } = 5;
+    public int MaxLimit { get; set; } = 10;
+    public string PromptVersion { get; set; } = RagPromptBuilder.CurrentVersion;
+}
+
+public sealed class OpenCodeOptions
+{
+    public const string SectionName = "OpenCode";
+    public string Executable { get; set; } = "opencode";
+    public string? Model { get; set; }
+    public int TimeoutSeconds { get; set; } = 90;
+    public int MaxConcurrency { get; set; } = 2;
+    public int MaxOutputChars { get; set; } = 64 * 1024;
+    public string PromptVersion { get; set; } = RagPromptBuilder.CurrentVersion;
+}
+
+public sealed class StorageOptions
+{
+    public const string SectionName = "Storage";
+    public string RootPath { get; set; } = "data/documents";
+}
+
+public sealed class QdrantOptions
+{
+    public const string SectionName = "Qdrant";
+    public string BaseUrl { get; set; } = "http://localhost:6333/";
+    public string CollectionName { get; set; } = "knowledge-chunks";
+    public int VectorSize { get; set; } = 384;
+    public string? ApiKey { get; set; }
+}
+
+public sealed class EmbeddingOptions
+{
+    public const string SectionName = "Embedding";
+    public string BaseUrl { get; set; } = "http://localhost:7997/";
+    public string ModelId { get; set; } = "BAAI/bge-small-en-v1.5";
+    public int Dimensions { get; set; } = 384;
+    public string QueryInstruction { get; set; } = "Represent this sentence for searching relevant passages: ";
+}
+
+public sealed class WorkerOptions
+{
+    public const string SectionName = "Worker";
+    public int PollIntervalSeconds { get; set; } = 5;
+    public int BatchSize { get; set; } = 4;
+    public int OutboxBatchSize { get; set; } = 20;
+    public int OutboxMaxAttempts { get; set; } = 10;
+    public string MetricsUrl { get; set; } = "http://localhost:5225";
+}

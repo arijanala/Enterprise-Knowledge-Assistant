@@ -1,0 +1,82 @@
+name: aegis-knowledge
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: knowledge
+      POSTGRES_USER: knowledge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+    ports: ["5432:5432"]
+    volumes:
+      - "postgres-data:/var/lib/postgresql/data"
+      - "./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U knowledge -d knowledge"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    ports: ["6333:6333"]
+    volumes: ["qdrant-data:/qdrant/storage"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/readyz >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  qdrant-init:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        until curl -fsS http://qdrant:6333/collections >/dev/null; do sleep 2; done;
+        curl -fsS -X PUT http://qdrant:6333/collections/knowledge-chunks
+        -H 'Content-Type: application/json'
+        -d '{"vectors":{"size":384,"distance":"Cosine"}}' || true
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-development-only}
+    ports: ["8080:8080"]
+    volumes: ["./keycloak:/opt/keycloak/data/import:ro"]
+
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    command: ["--model-id", "BAAI/bge-small-en-v1.5", "--port", "80"]
+    ports: ["7997:80"]
+    volumes: ["embedding-cache:/data"]
+    environment:
+      HF_HOME: /data
+
+  prometheus:
+    image: prom/prometheus:v3.9.1
+    ports: ["9090:9090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+
+  grafana:
+    image: grafana/grafana:12.3.1
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-local-development-only}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - "grafana-data:/var/lib/grafana"
+      - "./grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./grafana/dashboards:/var/lib/grafana/dashboards:ro"
+    depends_on: [prometheus]
+
+volumes:
+  postgres-data: {}
+  qdrant-data: {}
+  embedding-cache: {}
+  grafana-data: {}

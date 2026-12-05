@@ -1,0 +1,111 @@
+using System.Diagnostics;
+using KnowledgeAssistant.Domain;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace KnowledgeAssistant.Application;
+
+/// <summary>
+/// Orchestrates the secure RAG sequence:
+/// authorize -> ACL-filtered retrieval -> authoritative PostgreSQL recheck -> generation.
+/// The vector store is never trusted as the final authorization decision.
+/// </summary>
+public sealed class AskQuestionHandler(
+    IVectorSearch search,
+    IDocumentRepository documents,
+    ILlmClient llm,
+    IOptions<RetrievalOptions> options,
+    ILogger<AskQuestionHandler> logger)
+{
+    public const string NoEvidence = "I couldn't find sufficient information in the documents you are authorized to access.";
+
+    public async Task<AskResponse> HandleAsync(AskRequest request, AccessScope scope, CancellationToken ct)
+    {
+        var result = await HandleDetailedAsync(request, scope, ct);
+        return new AskResponse(result.Answer, result.Sources, result.Outcome);
+    }
+
+    public async Task<RagResult> HandleDetailedAsync(AskRequest request, AccessScope scope, CancellationToken ct)
+    {
+        var question = request.Question.Trim();
+        if (question.Length is < 3 or > 2000)
+            throw new ArgumentException("Question must be between 3 and 2000 characters.");
+
+        var started = Stopwatch.GetTimestamp();
+        var retrievalOptions = options.Value;
+        var limit = Math.Clamp(request.Limit ?? retrievalOptions.DefaultLimit, 1, retrievalOptions.MaxLimit);
+
+        using var activity = RagTelemetry.ActivitySource.StartActivity("rag.ask");
+        activity?.SetTag("tenant.id", scope.TenantId);
+        activity?.SetTag("rag.retrieval.limit", limit);
+        activity?.SetTag("rag.prompt.version", retrievalOptions.PromptVersion);
+
+        try
+        {
+            var retrievalStarted = Stopwatch.GetTimestamp();
+            var chunks = await search.SearchAsync(question, scope, limit, ct);
+            RagTelemetry.RetrievalDuration.Record(Stopwatch.GetElapsedTime(retrievalStarted).TotalSeconds);
+            activity?.SetTag("rag.retrieved_chunks", chunks.Count);
+
+            // PostgreSQL is authoritative. Recheck every point before any passage reaches the model.
+            // This makes ACL revocation effective even if a Qdrant payload update is delayed.
+            var candidateIds = chunks.Select(c => c.DocumentId).Distinct().ToArray();
+            var records = new Dictionary<Guid, DocumentRecord>();
+            foreach (var id in candidateIds)
+            {
+                var document = await documents.GetAsync(id, scope.TenantId, ct);
+                if (document is not null) records[id] = document;
+            }
+
+            var grants = await documents.GetGrantsAsync(records.Keys, ct);
+            var authorized = chunks
+                .Where(c => records.TryGetValue(c.DocumentId, out var document) &&
+                            document.IsRetrievable &&
+                            scope.CanRead(document, grants))
+                .ToArray();
+
+            var rejected = chunks.Count - authorized.Length;
+            if (rejected > 0)
+            {
+                // A mismatch means either vector ACL lag or an attempted cross-tenant/ACL bypass.
+                // Log identifiers only; never log passage text.
+                RagTelemetry.SecurityRejections.Add(rejected, new KeyValuePair<string, object?>("tenant.id", scope.TenantId));
+                logger.LogWarning("Rejected {RejectedChunkCount} retrieved chunks after authoritative ACL recheck", rejected);
+            }
+
+            var authorizedIds = authorized.Select(c => c.DocumentId).Distinct().ToArray();
+            activity?.SetTag("rag.authorized_chunks", authorized.Length);
+            activity?.SetTag("rag.authorized_documents", authorizedIds.Length);
+
+            if (authorized.Length == 0)
+            {
+                RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "no_evidence"));
+                RagTelemetry.RequestDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
+                return new RagResult(NoEvidence, [], "no_evidence", candidateIds, [], [], chunks.Count, 0);
+            }
+
+            var generationStarted = Stopwatch.GetTimestamp();
+            var response = await llm.GenerateAsync(new LlmRequest(question, authorized, retrievalOptions.PromptVersion), ct);
+            RagTelemetry.GenerationDuration.Record(Stopwatch.GetElapsedTime(generationStarted).TotalSeconds);
+            RagTelemetry.RetrievedChunks.Record(authorized.Length);
+
+            var sources = authorized
+                .Select(c => new SourceReference(c.DocumentId, records[c.DocumentId].Name))
+                .DistinctBy(s => s.DocumentId)
+                .ToArray();
+
+            RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "answered"));
+            RagTelemetry.RequestDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
+            activity?.SetTag("rag.model", response.Model);
+            logger.LogInformation("RAG request completed with {ChunkCount} authorized chunks and model {Model}", authorized.Length, response.Model);
+            return new RagResult(response.Answer, sources, "answered", candidateIds, authorizedIds, authorized, chunks.Count, authorized.Length);
+        }
+        catch (Exception ex)
+        {
+            RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "error"));
+            RagTelemetry.RequestDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
+            activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
+            throw;
+        }
+    }
+}

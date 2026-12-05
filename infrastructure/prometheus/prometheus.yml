@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # The API runs on the host (dotnet run, default http://localhost:5224).
+  # On Docker Desktop, host.docker.internal resolves to the host. On Linux the
+  # prometheus service declares host.docker.internal:host-gateway.
+  - job_name: knowledge-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:5224"]
+        labels:
+          service: knowledge-api
+          environment: local
+
+  # The worker exposes ingestion and outbox metrics on its operational endpoint.
+  - job_name: knowledge-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:5225"]
+        labels:
+          service: knowledge-worker
+          environment: local
