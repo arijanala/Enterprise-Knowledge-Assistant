@@ -30,7 +30,7 @@ public sealed class AskQuestionHandler(
     {
         var question = request.Question.Trim();
         if (question.Length is < 3 or > 2000)
-            throw new ArgumentException("Question must be between 3 and 2000 characters.");
+            throw new DocumentValidationException("Question must be between 3 and 2000 characters.");
 
         var started = Stopwatch.GetTimestamp();
         var retrievalOptions = options.Value;
@@ -61,19 +61,35 @@ public sealed class AskQuestionHandler(
                 .ToDictionary(document => document.Id);
 
             var grants = await documents.GetGrantsAsync(records.Keys, ct);
-            var authorizedCandidates = chunks
-                .Where(c => records.TryGetValue(c.DocumentId, out var document) &&
-                            document.IsRetrievable &&
-                            scope.CanRead(document, grants))
-                .ToArray();
+            var authorizedList = new List<RetrievedChunk>(chunks.Count);
+            var aclRejected = 0;
+            foreach (var chunk in chunks)
+            {
+                if (!records.TryGetValue(chunk.DocumentId, out var document))
+                {
+                    aclRejected++;
+                    continue;
+                }
+                if (!document.IsRetrievable)
+                {
+                    // Documents mid-reindex or non-Ready are filtered out without raising a security alert.
+                    continue;
+                }
+                if (!scope.CanRead(document, grants))
+                {
+                    aclRejected++;
+                    continue;
+                }
+                authorizedList.Add(chunk);
+            }
+            var authorizedCandidates = authorizedList.ToArray();
 
-            var rejected = chunks.Count - authorizedCandidates.Length;
-            if (rejected > 0)
+            if (aclRejected > 0)
             {
                 // A mismatch means either vector ACL lag or an attempted cross-tenant/ACL bypass.
                 // Log identifiers only; never log passage text.
-                RagTelemetry.SecurityRejections.Add(rejected, new KeyValuePair<string, object?>("tenant.id", scope.TenantId));
-                logger.LogWarning("Rejected {RejectedChunkCount} retrieved chunks after authoritative ACL recheck", rejected);
+                RagTelemetry.SecurityRejections.Add(aclRejected, new KeyValuePair<string, object?>("tenant.id", scope.TenantId));
+                logger.LogWarning("Rejected {RejectedChunkCount} retrieved chunks after authoritative ACL recheck", aclRejected);
             }
 
             var authorizedCandidatesIds = authorizedCandidates.Select(c => c.DocumentId).Distinct().ToArray();

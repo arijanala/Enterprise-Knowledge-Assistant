@@ -7,7 +7,8 @@ public sealed class IngestionOptions
     public int ChunkSizeChars { get; set; } = 1200;
     public int ChunkOverlapChars { get; set; } = 200;
     public int MaxChunksPerDocument { get; set; } = 2000;
-    public int EmbeddingConcurrency { get; set; } = 4;
+    public int EmbeddingConcurrency { get; set; } = 2;
+    public int EmbeddingBatchSize { get; set; } = 16;
     public int MaxAttempts { get; set; } = 5;
     public int RetryDelaySeconds { get; set; } = 30;
     public int ProcessingLeaseSeconds { get; set; } = 900;
@@ -25,7 +26,7 @@ public sealed class RetrievalOptions
     public bool Rerank { get; set; } = true;
     public int CandidateMultiplier { get; set; } = 4;
     public int MaxCandidateChunks { get; set; } = 50;
-    public int MaxKeywordCandidates { get; set; } = 1000;
+    public int MaxKeywordCandidates { get; set; } = 150;
     public int RrfRankConstant { get; set; } = 60;
     public double RerankWeight { get; set; } = 1.5;
     public string PromptVersion { get; set; } = RagPromptBuilder.CurrentVersion;
@@ -76,7 +77,7 @@ public sealed class WorkerOptions
 {
     public const string SectionName = "Worker";
     public int PollIntervalSeconds { get; set; } = 5;
-    public int BatchSize { get; set; } = 4;
+    public int BatchSize { get; set; } = 2;
     public int OutboxBatchSize { get; set; } = 20;
     public int OutboxMaxAttempts { get; set; } = 10;
     public string MetricsUrl { get; set; } = "http://localhost:5225";

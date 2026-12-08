@@ -43,7 +43,7 @@ public sealed record AccessScope(string TenantId, IReadOnlySet<string> UserIds, 
              g.PrincipalType == PrincipalType.Role && Roles.Contains(g.PrincipalId))));
 }
 
-public sealed record RetrievedChunk(Guid DocumentId, string DocumentName, string Text, double Score);
+public sealed record RetrievedChunk(Guid DocumentId, string DocumentName, string Text, double Score, int ChunkIndex = 0);
 
 public sealed record DocumentChunk(int Index, string Text, float[] Vector);
 

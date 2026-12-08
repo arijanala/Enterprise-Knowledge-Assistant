@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using KnowledgeAssistant.Api;
 using KnowledgeAssistant.Infrastructure;
@@ -76,7 +77,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         OnTokenValidated = context =>
         {
             if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("tenant_id")?.Value))
+            {
                 context.Fail("The tenant_id claim is required.");
+                return Task.CompletedTask;
+            }
+            if (context.Principal.Identity is ClaimsIdentity identity)
+                NormalizeRealmRoles(identity);
             return Task.CompletedTask;
         },
         OnAuthenticationFailed = context =>
@@ -207,6 +213,27 @@ if (app.Environment.IsDevelopment())
 
 app.MapKnowledgeApi();
 app.Run();
+
+static void NormalizeRealmRoles(ClaimsIdentity identity)
+{
+    var raw = identity.FindFirst("realm_access")?.Value;
+    if (string.IsNullOrWhiteSpace(raw)) return;
+    try
+    {
+        using var document = JsonDocument.Parse(raw);
+        if (!document.RootElement.TryGetProperty("roles", out var array) || array.ValueKind != JsonValueKind.Array) return;
+        var existing = identity.FindAll("roles").Select(c => c.Value).ToHashSet(StringComparer.Ordinal);
+        foreach (var role in array.EnumerateArray())
+        {
+            if (role.ValueKind == JsonValueKind.String && role.GetString() is { Length: > 0 } value && existing.Add(value))
+                identity.AddClaim(new Claim("roles", value));
+        }
+    }
+    catch (JsonException)
+    {
+        // Ignore malformed realm_access claims.
+    }
+}
 
 static string PartitionKey(HttpContext context) =>
     $"{context.User.FindFirst("tenant_id")?.Value ?? "anonymous"}:{context.User.FindFirst("sub")?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";

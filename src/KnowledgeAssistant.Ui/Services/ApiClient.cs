@@ -55,16 +55,28 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
 
     public async Task<DownloadDto?> DownloadAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        using var response = await SendAsync(HttpMethod.Get, $"api/documents/{id}/download", null, cancellationToken,
-            allowNotFound: true);
+        var response = await SendAsync(HttpMethod.Get, $"api/documents/{id}/download", null, cancellationToken,
+            allowNotFound: true, completionOption: HttpCompletionOption.ResponseHeadersRead);
         if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            response.Dispose();
             return null;
+        }
 
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-        var disposition = response.Content.Headers.ContentDisposition;
-        var fileName = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"') ?? $"document-{id}";
-        var contentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
-        return new DownloadDto(bytes, fileName, contentType);
+        try
+        {
+            var body = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var stream = new ResponseOwnedStream(body, response);
+            var disposition = response.Content.Headers.ContentDisposition;
+            var fileName = disposition?.FileNameStar ?? disposition?.FileName?.Trim('"') ?? $"document-{id}";
+            var contentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
+            return new DownloadDto(stream, fileName, contentType);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
     }
 
     public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
@@ -99,17 +111,51 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
         string path,
         HttpContent? content,
         CancellationToken cancellationToken,
-        bool allowNotFound = false)
+        bool allowNotFound = false,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await tokens.GetAccessTokenAsync(cancellationToken));
 
-        var response = await http.SendAsync(request, cancellationToken);
+        var response = await http.SendAsync(request, completionOption, cancellationToken);
         if (allowNotFound && response.StatusCode == HttpStatusCode.NotFound)
             return response;
 
         await EnsureSuccessAsync(response, cancellationToken);
         return response;
+    }
+
+    private sealed class ResponseOwnedStream(Stream inner, HttpResponseMessage response) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+                response.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync();
+            response.Dispose();
+            await base.DisposeAsync();
+        }
     }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)

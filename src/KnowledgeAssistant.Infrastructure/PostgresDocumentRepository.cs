@@ -91,7 +91,7 @@ public sealed class PostgresDocumentRepository(KnowledgeDbContext db, TimeProvid
         {
             await db.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException ex)
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
         {
             throw new ConflictException("A document with the same content already exists.", ex);
         }

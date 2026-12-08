@@ -17,6 +17,7 @@ pinned OpenCode CLI; the worker and UI images do not. All application images run
 | Worker | `http://localhost:5225` | operational health and `/metrics` only |
 | PostgreSQL | `localhost:5432` | `knowledge` / `knowledge` / `local-development-only` |
 | Qdrant | `http://localhost:6333` | collection `knowledge-chunks` bootstrapped at API startup |
+| Redis | internal Compose service | UI ticket/cache store; not published on a host port |
 | Keycloak | `http://localhost:8080` | realm `aegis`; master admin `admin` / `local-development-only` |
 | Embeddings (TEI) | `http://localhost:7997` | `BAAI/bge-small-en-v1.5` |
 | Prometheus | `http://localhost:9090` | scrapes the `api:8080` and `worker:8080` services |
@@ -151,9 +152,9 @@ logging. Never log document text, prompts, answers, tokens, or provider credenti
 ## Scaling
 
 - API and worker scale independently; both are stateless except for the shared storage volume.
-- The UI is single-instance with the in-memory ticket store. Scale it only after moving tickets to a
-  shared distributed cache and sharing Data Protection keys, and keep the Keycloak client redirect
-  and post-logout URIs in sync with every UI host name.
+- Compose uses Redis for server-side UI tickets and persists Data Protection keys in a named volume.
+  Local Development can fall back to in-memory tickets. For UI replicas, point all instances at the
+  same Redis and shared Data Protection key ring, and keep Keycloak redirect/post-logout URIs in sync.
 - Ingestion claims rows with `FOR UPDATE SKIP LOCKED`, so multiple worker replicas are safe.
 - Outbox messages are claimed with leases; multiple workers are safe.
 - Use a distributed rate-limit store when running multiple API replicas.

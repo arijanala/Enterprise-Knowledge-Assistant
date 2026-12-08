@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
         services.AddOptions<RetrievalOptions>().Bind(configuration.GetSection(RetrievalOptions.SectionName))
             .Validate(o => o.DefaultLimit > 0 && o.MaxLimit >= o.DefaultLimit &&
                            o.CandidateMultiplier is >= 1 and <= 10 && o.MaxCandidateChunks >= o.MaxLimit &&
-                           o.MaxKeywordCandidates is >= 100 and <= 5000 && o.RrfRankConstant > 0 &&
+                           o.MaxKeywordCandidates is >= 20 and <= 5000 && o.RrfRankConstant > 0 &&
                            o.RerankWeight is >= 0.1 and <= 5 &&
                            RagPromptBuilder.KnownVersions.Contains(o.PromptVersion),
                 "Retrieval limits, candidate pool, fusion settings or prompt version are invalid.")
@@ -83,12 +83,15 @@ public static class ServiceCollectionExtensions
             options.CircuitBreaker.MinimumThroughput = 5;
             options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(15);
         });
+        services.AddSingleton<OpenCodeHealthCheckCache>();
+        services.AddSingleton<QdrantCollectionState>();
         services.AddScoped(sp => new QdrantVectorStore(
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("qdrant"),
             sp.GetRequiredService<IEmbeddingClient>(),
             sp.GetRequiredService<IOptions<QdrantOptions>>(),
             sp.GetRequiredService<IOptions<RetrievalOptions>>(),
-            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<QdrantVectorStore>>()));
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<QdrantVectorStore>>(),
+            sp.GetRequiredService<QdrantCollectionState>()));
         services.AddScoped<IVectorSearch>(sp => sp.GetRequiredService<QdrantVectorStore>());
         services.AddScoped<IVectorAclWriter>(sp => sp.GetRequiredService<QdrantVectorStore>());
         services.AddScoped<IVectorIndexWriter>(sp => sp.GetRequiredService<QdrantVectorStore>());

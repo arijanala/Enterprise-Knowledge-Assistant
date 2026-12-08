@@ -233,6 +233,20 @@ public sealed class SecurityTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task ChatRejectsTooShortQuestionWithValidationDetail()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var client = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        var response = await client.PostAsJsonAsync("/api/chat/ask", new { question = "hi" });
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("3 and 2000", problem.GetProperty("detail").GetString());
+    }
+
     private static async Task SeedAsync(TestWebApplicationFactory factory)
     {
         var now = DateTimeOffset.UtcNow;

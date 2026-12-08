@@ -81,6 +81,13 @@ public interface IEmbeddingClient
     string ModelId { get; }
     int Dimensions { get; }
     Task<float[]> EmbedAsync(string text, bool isQuery, CancellationToken ct);
+    async Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, bool isQuery, CancellationToken ct)
+    {
+        var vectors = new float[texts.Count][];
+        for (var i = 0; i < texts.Count; i++)
+            vectors[i] = await EmbedAsync(texts[i], isQuery, ct);
+        return vectors;
+    }
 }
 
 public interface ILlmClient

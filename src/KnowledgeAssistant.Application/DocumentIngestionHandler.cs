@@ -43,14 +43,28 @@ public sealed class DocumentIngestionHandler(
                 throw new DocumentValidationException($"The document produced more than {options.Value.MaxChunksPerDocument} chunks.");
 
             var vectors = new DocumentChunk[chunks.Count];
+            var batchSize = Math.Clamp(options.Value.EmbeddingBatchSize, 1, 64);
+            var batches = Enumerable.Range(0, chunks.Count).Chunk(batchSize).ToArray();
             await Parallel.ForEachAsync(
-                Enumerable.Range(0, chunks.Count),
+                batches,
                 new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.Value.EmbeddingConcurrency), CancellationToken = ct },
-                async (index, token) =>
+                async (batch, token) =>
                 {
-                    var vector = await embeddings.EmbedAsync(chunks[index], isQuery: false, token);
-                    vectors[index] = new DocumentChunk(index, chunks[index], vector);
+                    var inputs = batch.Select(index => chunks[index]).ToArray();
+                    var batchVectors = await embeddings.EmbedBatchAsync(inputs, isQuery: false, token);
+                    for (var i = 0; i < batch.Length; i++)
+                    {
+                        var index = batch[i];
+                        vectors[index] = new DocumentChunk(index, chunks[index], batchVectors[i]);
+                    }
                 });
+
+            var preUpsert = await documents.GetAsync(document.Id, document.TenantId, ct);
+            if (preUpsert is null || preUpsert.State != DocumentState.Processing || preUpsert.Attempts != document.Attempts)
+            {
+                logger.LogInformation("Skipping vector upsert for document {DocumentId}; lease or lifecycle state changed", document.Id);
+                return;
+            }
 
             var grants = await documents.GetGrantsAsync([document.Id], ct);
             await vectorIndex.ReplaceDocumentChunksAsync(document, grants, vectors, ct);

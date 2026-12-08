@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using KnowledgeAssistant.Ui.Options;
 using Microsoft.AspNetCore.Authentication;
@@ -23,6 +25,9 @@ public sealed class TokenService(
     ILogger<TokenService> logger)
 {
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(2);
+    private static readonly SemaphoreSlim[] RefreshStripes = Enumerable.Range(0, 64)
+        .Select(_ => new SemaphoreSlim(1, 1))
+        .ToArray();
 
     public async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
     {
@@ -49,71 +54,99 @@ public sealed class TokenService(
 
     private async Task<string> RefreshAsync(HttpContext context, AuthenticateResult auth, CancellationToken cancellationToken)
     {
-        var properties = auth.Properties!;
-        var refreshToken = properties.GetTokenValue("refresh_token");
-        if (string.IsNullOrWhiteSpace(refreshToken))
+        var initialRefreshToken = auth.Properties!.GetTokenValue("refresh_token");
+        if (string.IsNullOrWhiteSpace(initialRefreshToken))
             throw new SessionExpiredException();
 
-        var metadataAddress = options.CurrentValue.MetadataAddress;
-        if (string.IsNullOrWhiteSpace(metadataAddress))
-            metadataAddress = options.CurrentValue.Authority.TrimEnd('/') + "/.well-known/openid-configuration";
-
-        string? tokenEndpoint;
+        var stripe = RefreshStripes[GetStripeIndex(initialRefreshToken)];
+        await stripe.WaitAsync(cancellationToken);
         try
         {
-            tokenEndpoint = await GetTokenEndpointAsync(metadataAddress, cancellationToken);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
-        {
-            logger.LogWarning("OpenID discovery failed while refreshing the UI session: {FailureType}", ex.GetType().Name);
-            throw new SessionExpiredException();
-        }
+            // Another concurrent request for this session may have already refreshed the ticket.
+            var latestAuth = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            if (!latestAuth.Succeeded || latestAuth.Properties is null || latestAuth.Principal is null)
+                throw new SessionExpiredException();
 
-        if (string.IsNullOrWhiteSpace(tokenEndpoint))
-            throw new SessionExpiredException();
+            var latestAccessToken = latestAuth.Properties.GetTokenValue("access_token");
+            if (!string.IsNullOrWhiteSpace(latestAccessToken) && !IsExpiring(latestAuth.Properties))
+                return latestAccessToken;
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, tokenEndpoint)
-        {
-            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            var properties = latestAuth.Properties;
+            var refreshToken = properties.GetTokenValue("refresh_token");
+            if (string.IsNullOrWhiteSpace(refreshToken))
+                throw new SessionExpiredException();
+
+            var metadataAddress = options.CurrentValue.MetadataAddress;
+            if (string.IsNullOrWhiteSpace(metadataAddress))
+                metadataAddress = options.CurrentValue.Authority.TrimEnd('/') + "/.well-known/openid-configuration";
+
+            string? tokenEndpoint;
+            try
             {
-                ["grant_type"] = "refresh_token",
-                ["client_id"] = options.CurrentValue.ClientId,
-                ["refresh_token"] = refreshToken
-            })
-        };
-        using var response = await httpClientFactory.CreateClient("oidc").SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            logger.LogWarning("Keycloak token refresh failed with status {StatusCode}.", (int)response.StatusCode);
-            throw new SessionExpiredException();
+                tokenEndpoint = await GetTokenEndpointAsync(metadataAddress, cancellationToken);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+            {
+                logger.LogWarning("OpenID discovery failed while refreshing the UI session: {FailureType}", ex.GetType().Name);
+                throw new SessionExpiredException();
+            }
+
+            if (string.IsNullOrWhiteSpace(tokenEndpoint))
+                throw new SessionExpiredException();
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, tokenEndpoint)
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["client_id"] = options.CurrentValue.ClientId,
+                    ["refresh_token"] = refreshToken
+                })
+            };
+            using var response = await httpClientFactory.CreateClient("oidc").SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogWarning("Keycloak token refresh failed with status {StatusCode}.", (int)response.StatusCode);
+                throw new SessionExpiredException();
+            }
+
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            var root = document.RootElement;
+            var accessToken = GetString(root, "access_token") ?? throw new SessionExpiredException();
+            var expiresIn = root.TryGetProperty("expires_in", out var expires) && expires.TryGetInt32(out var seconds)
+                ? seconds
+                : 300;
+
+            properties.UpdateTokenValue("access_token", accessToken);
+            properties.UpdateTokenValue("expires_at",
+                DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture));
+            properties.UpdateTokenValue("token_type", GetString(root, "token_type") ?? "Bearer");
+
+            var newRefreshToken = GetString(root, "refresh_token");
+            if (!string.IsNullOrWhiteSpace(newRefreshToken))
+                properties.UpdateTokenValue("refresh_token", newRefreshToken);
+
+            var idToken = GetString(root, "id_token");
+            if (!string.IsNullOrWhiteSpace(idToken))
+                properties.UpdateTokenValue("id_token", idToken);
+
+            var scope = GetString(root, "scope");
+            if (!string.IsNullOrWhiteSpace(scope))
+                properties.UpdateTokenValue("scope", scope);
+
+            await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, latestAuth.Principal, properties);
+            return accessToken;
         }
+        finally
+        {
+            stripe.Release();
+        }
+    }
 
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-        var root = document.RootElement;
-        var accessToken = GetString(root, "access_token") ?? throw new SessionExpiredException();
-        var expiresIn = root.TryGetProperty("expires_in", out var expires) && expires.TryGetInt32(out var seconds)
-            ? seconds
-            : 300;
-
-        properties.UpdateTokenValue("access_token", accessToken);
-        properties.UpdateTokenValue("expires_at",
-            DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture));
-        properties.UpdateTokenValue("token_type", GetString(root, "token_type") ?? "Bearer");
-
-        var newRefreshToken = GetString(root, "refresh_token");
-        if (!string.IsNullOrWhiteSpace(newRefreshToken))
-            properties.UpdateTokenValue("refresh_token", newRefreshToken);
-
-        var idToken = GetString(root, "id_token");
-        if (!string.IsNullOrWhiteSpace(idToken))
-            properties.UpdateTokenValue("id_token", idToken);
-
-        var scope = GetString(root, "scope");
-        if (!string.IsNullOrWhiteSpace(scope))
-            properties.UpdateTokenValue("scope", scope);
-
-        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, auth.Principal!, properties);
-        return accessToken;
+    private static int GetStripeIndex(string key)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        return (int)(BitConverter.ToUInt32(hash, 0) % (uint)RefreshStripes.Length);
     }
 
     private async Task<string?> GetTokenEndpointAsync(string metadataAddress, CancellationToken cancellationToken)

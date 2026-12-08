@@ -20,11 +20,21 @@ public sealed class BgeEmbeddingClient(
 
     public async Task<float[]> EmbedAsync(string text, bool isQuery, CancellationToken ct)
     {
+        var vectors = await EmbedBatchAsync([text], isQuery, ct);
+        return vectors[0];
+    }
+
+    public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, bool isQuery, CancellationToken ct)
+    {
+        if (texts.Count == 0) return [];
+
         var started = Stopwatch.GetTimestamp();
         try
         {
-            var input = isQuery ? options.Value.QueryInstruction + text : text;
-            using var response = await http.PostAsJsonAsync("embed", new { inputs = input }, ct);
+            var inputs = isQuery
+                ? texts.Select(t => options.Value.QueryInstruction + t).ToArray()
+                : texts as string[] ?? texts.ToArray();
+            using var response = await http.PostAsJsonAsync("embed", new { inputs }, ct);
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("Embedding service returned status {StatusCode}", (int)response.StatusCode);
@@ -32,9 +42,9 @@ public sealed class BgeEmbeddingClient(
             }
             var vectors = await response.Content.ReadFromJsonAsync<float[][]>(cancellationToken: ct)
                           ?? throw new EmbeddingUnavailableException("Embedding service returned no vector.");
-            if (vectors.Length != 1 || vectors[0].Length != Dimensions)
-                throw new EmbeddingUnavailableException($"Expected one {Dimensions}-dimensional embedding vector.");
-            return vectors[0];
+            if (vectors.Length != texts.Count || vectors.Any(v => v.Length != Dimensions))
+                throw new EmbeddingUnavailableException($"Expected {texts.Count} {Dimensions}-dimensional embedding vector(s).");
+            return vectors;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

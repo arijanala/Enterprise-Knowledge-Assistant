@@ -38,4 +38,4 @@ public sealed record PermissionInputDto(string PrincipalType, string PrincipalId
 
 public sealed record UploadEnvelope(DocumentDto Document, bool Duplicate);
 
-public sealed record DownloadDto(byte[] Content, string FileName, string ContentType);
+public sealed record DownloadDto(Stream Content, string FileName, string ContentType);

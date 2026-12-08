@@ -19,12 +19,12 @@ public sealed class Bm25ChunkReranker(IOptions<RetrievalOptions> options) : IChu
     };
 
     private static readonly Regex TokenPattern = new("[\\p{L}\\p{N}]{2,}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private readonly RetrievalOptions _options = options.Value;
 
     public IReadOnlyList<RetrievedChunk> Rerank(string question, IReadOnlyList<RetrievedChunk> candidates, int limit)
     {
         if (candidates.Count == 0 || limit <= 0) return [];
 
+        var retrievalOptions = options.Value;
         var terms = Tokenize(question);
         if (terms.Length == 0) return candidates.Take(limit).ToArray();
 
@@ -42,7 +42,7 @@ public sealed class Bm25ChunkReranker(IOptions<RetrievalOptions> options) : IChu
         return scored.Select((item, index) =>
                 (item.Chunk, item.Score, OriginalRank: index + 1, RerankRank: bm25Ranks[index]))
             .Select(item => (item.Chunk,
-                Score: (1d / (_options.RrfRankConstant + item.OriginalRank)) + (_options.RerankWeight / (_options.RrfRankConstant + item.RerankRank)),
+                Score: (1d / (retrievalOptions.RrfRankConstant + item.OriginalRank)) + (retrievalOptions.RerankWeight / (retrievalOptions.RrfRankConstant + item.RerankRank)),
                 item.OriginalRank))
             .OrderByDescending(item => item.Score)
             .ThenBy(item => item.OriginalRank)
@@ -91,7 +91,7 @@ public sealed class Bm25ChunkReranker(IOptions<RetrievalOptions> options) : IChu
         return scores;
     }
 
-    private static string[] Tokenize(string text) => TokenPattern.Matches(text)
+    public static string[] Tokenize(string text) => TokenPattern.Matches(text)
         .Select(match => match.Value.ToLowerInvariant())
         .Where(token => !StopWords.Contains(token))
         .ToArray();

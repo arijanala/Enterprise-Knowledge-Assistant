@@ -67,6 +67,8 @@ public sealed class EmbeddingHealthCheck(IEmbeddingClient embeddings) : IHealthC
     {
         try
         {
+            // Probe with a real embedding so a wrong model or vector size fails readiness
+            // instead of surfacing later as ingestion and query failures.
             var vector = await embeddings.EmbedAsync("health", isQuery: false, cancellationToken);
             return vector.Length == embeddings.Dimensions
                 ? HealthCheckResult.Healthy("Embedding service returned the expected vector size.")
@@ -79,8 +81,21 @@ public sealed class EmbeddingHealthCheck(IEmbeddingClient embeddings) : IHealthC
     }
 }
 
-public sealed class OpenCodeHealthCheck(IOptions<OpenCodeOptions> options) : IHealthCheck
+public sealed class OpenCodeHealthCheckCache
 {
+    public SemaphoreSlim Gate { get; } = new(1, 1);
+    public string? Key { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public HealthCheckResult? Result { get; set; }
+}
+
+public sealed class OpenCodeHealthCheck(
+    IOptions<OpenCodeOptions> options,
+    OpenCodeHealthCheckCache cache,
+    TimeProvider clock) : IHealthCheck
+{
+    private static readonly TimeSpan HealthyCacheDuration = TimeSpan.FromSeconds(30);
+
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var value = options.Value;
@@ -88,8 +103,18 @@ public sealed class OpenCodeHealthCheck(IOptions<OpenCodeOptions> options) : IHe
             return HealthCheckResult.Unhealthy("OpenCode model is not configured.");
 
         var executable = OpenCodeCliClient.ResolveExecutable(value.Executable);
+        var cacheKey = $"{executable}|{value.Model}";
+        var now = clock.GetUtcNow();
+        if (cache.Result is { } cached && cache.Key == cacheKey && now < cache.ExpiresAt)
+            return cached;
+
+        await cache.Gate.WaitAsync(cancellationToken);
         try
         {
+            now = clock.GetUtcNow();
+            if (cache.Result is { } latest && cache.Key == cacheKey && now < cache.ExpiresAt)
+                return latest;
+
             var startInfo = new ProcessStartInfo(executable)
             {
                 RedirectStandardOutput = true,
@@ -131,15 +156,26 @@ public sealed class OpenCodeHealthCheck(IOptions<OpenCodeOptions> options) : IHe
                 .Trim();
             if (detail.Length > 200) detail = detail[..200];
 
-            return process.ExitCode == 0
-                ? HealthCheckResult.Healthy(string.IsNullOrWhiteSpace(detail)
+            if (process.ExitCode == 0)
+            {
+                var healthy = HealthCheckResult.Healthy(string.IsNullOrWhiteSpace(detail)
                     ? "OpenCode CLI is reachable."
-                    : $"OpenCode CLI is reachable ({detail}).")
-                : HealthCheckResult.Unhealthy($"OpenCode CLI --version exited with code {process.ExitCode}.");
+                    : $"OpenCode CLI is reachable ({detail}).");
+                cache.Key = cacheKey;
+                cache.Result = healthy;
+                cache.ExpiresAt = clock.GetUtcNow() + HealthyCacheDuration;
+                return healthy;
+            }
+
+            return HealthCheckResult.Unhealthy($"OpenCode CLI --version exited with code {process.ExitCode}.");
         }
         catch (Exception ex)
         {
             return HealthCheckResult.Unhealthy("OpenCode CLI could not be started.", ex);
+        }
+        finally
+        {
+            cache.Gate.Release();
         }
     }
 

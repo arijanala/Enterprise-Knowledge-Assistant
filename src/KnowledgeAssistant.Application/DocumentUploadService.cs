@@ -44,10 +44,13 @@ public sealed class DocumentUploadService(
         if (declaredLength > maxBytes)
             throw new DocumentValidationException($"Document exceeds the {maxBytes} byte limit.");
 
-        var (buffer, hash, length) = await ReadBoundedAsync(content, maxBytes, ct);
+        await using var bufferTuple = await ReadBoundedBufferAsync(content, maxBytes, ct);
+        var buffer = bufferTuple.Buffer;
+        var hash = bufferTuple.Hash;
+        var length = bufferTuple.Length;
 
         var existing = await documents.FindByContentHashAsync(tenantId, hash, ct);
-        if (existing is not null)
+        if (existing is not null && existing.State != DocumentState.Deleting)
         {
             RagTelemetry.IngestionDocuments.Add(1, new KeyValuePair<string, object?>("outcome", "duplicate"));
             return new UploadedDocument(existing, false);
@@ -64,7 +67,7 @@ public sealed class DocumentUploadService(
             storageKey,
             DocumentState.Pending,
             now,
-            string.IsNullOrWhiteSpace(contentType) ? GuessContentType(extension) : contentType,
+            GuessContentType(extension),
             length,
             hash,
             null,
@@ -74,6 +77,18 @@ public sealed class DocumentUploadService(
         try
         {
             await documents.SaveAsync(document, ct);
+        }
+        catch (ConflictException)
+        {
+            // Clean up the newly written file; another concurrent upload may have committed the same hash first.
+            try { await storage.DeleteAsync(storageKey, CancellationToken.None); } catch { }
+            var concurrent = await documents.FindByContentHashAsync(tenantId, hash, ct);
+            if (concurrent is not null && concurrent.State != DocumentState.Deleting)
+            {
+                RagTelemetry.IngestionDocuments.Add(1, new KeyValuePair<string, object?>("outcome", "duplicate"));
+                return new UploadedDocument(concurrent, false);
+            }
+            throw;
         }
         catch
         {
@@ -87,25 +102,41 @@ public sealed class DocumentUploadService(
         return new UploadedDocument(document, true);
     }
 
-    private static async Task<(MemoryStream Buffer, string Hash, long Length)> ReadBoundedAsync(Stream source, long maxBytes, CancellationToken ct)
+    private sealed class BoundedUploadBuffer(MemoryStream buffer, string hash, long length) : IAsyncDisposable
+    {
+        public MemoryStream Buffer { get; } = buffer;
+        public string Hash { get; } = hash;
+        public long Length { get; } = length;
+        public ValueTask DisposeAsync() => Buffer.DisposeAsync();
+    }
+
+    private static async Task<BoundedUploadBuffer> ReadBoundedBufferAsync(Stream source, long maxBytes, CancellationToken ct)
     {
         var buffer = new MemoryStream();
-        var chunk = new byte[81920];
-        long total = 0;
-        int read;
-        while ((read = await source.ReadAsync(chunk, ct)) > 0)
+        try
         {
-            total += read;
-            if (total > maxBytes)
-                throw new DocumentValidationException($"Document exceeds the {maxBytes} byte limit.");
-            await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
+            var chunk = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await source.ReadAsync(chunk, ct)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                    throw new DocumentValidationException($"Document exceeds the {maxBytes} byte limit.");
+                await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
+            }
+            if (total == 0)
+                throw new DocumentValidationException("The uploaded document is empty.");
+            buffer.Position = 0;
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(buffer, ct)).ToLowerInvariant();
+            buffer.Position = 0;
+            return new BoundedUploadBuffer(buffer, hash, total);
         }
-        if (total == 0)
-            throw new DocumentValidationException("The uploaded document is empty.");
-        buffer.Position = 0;
-        var hash = Convert.ToHexString(await SHA256.HashDataAsync(buffer, ct)).ToLowerInvariant();
-        buffer.Position = 0;
-        return (buffer, hash, total);
+        catch
+        {
+            await buffer.DisposeAsync();
+            throw;
+        }
     }
 
     private static string GuessContentType(string extension) => extension switch
