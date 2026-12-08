@@ -35,6 +35,15 @@ public sealed class InMemoryDocumentRepository(TimeProvider clock) : IDocumentRe
     public Task<DocumentRecord?> GetAsync(Guid id, string tenantId, CancellationToken ct) =>
         Task.FromResult(_documents.TryGetValue(id, out var d) && d.TenantId == tenantId ? d : null);
 
+    public Task<IReadOnlyList<DocumentRecord>> GetManyAsync(IEnumerable<Guid> ids, string tenantId, CancellationToken ct)
+    {
+        var requested = ids.ToHashSet();
+        IReadOnlyList<DocumentRecord> result = _documents.Values
+            .Where(d => d.TenantId == tenantId && requested.Contains(d.Id))
+            .ToArray();
+        return Task.FromResult(result);
+    }
+
     public Task<DocumentRecord?> FindByContentHashAsync(string tenantId, string contentHash, CancellationToken ct) =>
         Task.FromResult(_documents.Values.FirstOrDefault(d => d.TenantId == tenantId && d.ContentHash == contentHash));
 
@@ -71,7 +80,7 @@ public sealed class InMemoryDocumentRepository(TimeProvider clock) : IDocumentRe
     {
         lock (_gate)
         {
-            foreach (var document in _documents.Values.Where(d => d.State == DocumentState.Processing && d.ProcessingStartedAt < olderThan).ToArray())
+            foreach (var document in _documents.Values.Where(d => d.State == DocumentState.Processing && d.ProcessingStartedAt is not null && d.ProcessingStartedAt < olderThan).ToArray())
                 _documents[document.Id] = document with { State = DocumentState.Pending, UpdatedAt = clock.GetUtcNow(), FailureReason = "Processing lease expired." };
         }
         return Task.CompletedTask;
@@ -87,14 +96,26 @@ public sealed class InMemoryDocumentRepository(TimeProvider clock) : IDocumentRe
         return Task.CompletedTask;
     }
 
-    public Task UpdateStateAsync(Guid id, string tenantId, DocumentState state, string? failureReason, CancellationToken ct)
+    public Task<bool> TryTransitionStateAsync(Guid id, string tenantId, DocumentState expectedState, int expectedAttempts,
+        DocumentState state, string? failureReason, CancellationToken ct)
     {
         lock (_gate)
         {
-            if (_documents.TryGetValue(id, out var document) && document.TenantId == tenantId)
-                _documents[id] = document with { State = state, FailureReason = failureReason, UpdatedAt = clock.GetUtcNow() };
+            if (_documents.TryGetValue(id, out var document) && document.TenantId == tenantId &&
+                document.State == expectedState && document.Attempts == expectedAttempts)
+            {
+                var now = clock.GetUtcNow();
+                _documents[id] = document with
+                {
+                    State = state,
+                    FailureReason = failureReason,
+                    UpdatedAt = now,
+                    ProcessingStartedAt = state == DocumentState.Processing ? now : null
+                };
+                return Task.FromResult(true);
+            }
         }
-        return Task.CompletedTask;
+        return Task.FromResult(false);
     }
 
     public Task ReplaceGrantsAsync(Guid id, string tenantId, IReadOnlyList<DocumentGrant> grants, CancellationToken ct)
@@ -107,7 +128,8 @@ public sealed class InMemoryDocumentRepository(TimeProvider clock) : IDocumentRe
 
     public Task DeleteAsync(Guid id, string tenantId, CancellationToken ct)
     {
-        if (!_documents.TryGetValue(id, out var doc) || doc.TenantId != tenantId) throw new KeyNotFoundException();
+        if (!_documents.TryGetValue(id, out var doc) || doc.TenantId != tenantId || doc.State != DocumentState.Deleting)
+            throw new KeyNotFoundException();
         _documents.TryRemove(id, out _);
         _grants.TryRemove(id, out _);
         return Task.CompletedTask;

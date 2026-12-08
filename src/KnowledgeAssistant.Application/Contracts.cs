@@ -39,12 +39,14 @@ public interface IDocumentRepository
     Task<IReadOnlyList<DocumentRecord>> ListAllAsync(string tenantId, CancellationToken ct);
     Task<IReadOnlyList<DocumentGrant>> GetGrantsAsync(IEnumerable<Guid> documentIds, CancellationToken ct);
     Task<DocumentRecord?> GetAsync(Guid id, string tenantId, CancellationToken ct);
+    Task<IReadOnlyList<DocumentRecord>> GetManyAsync(IEnumerable<Guid> ids, string tenantId, CancellationToken ct);
     Task<DocumentRecord?> FindByContentHashAsync(string tenantId, string contentHash, CancellationToken ct);
     Task SaveAsync(DocumentRecord document, CancellationToken ct);
     Task<IReadOnlyList<DocumentRecord>> ClaimPendingAsync(int max, CancellationToken ct);
     Task RequeueStaleProcessingAsync(DateTimeOffset olderThan, CancellationToken ct);
     Task RequeueFailedAsync(DateTimeOffset olderThan, int maxAttempts, CancellationToken ct);
-    Task UpdateStateAsync(Guid id, string tenantId, DocumentState state, string? failureReason, CancellationToken ct);
+    Task<bool> TryTransitionStateAsync(Guid id, string tenantId, DocumentState expectedState, int expectedAttempts,
+        DocumentState state, string? failureReason, CancellationToken ct);
     Task ReplaceGrantsAsync(Guid id, string tenantId, IReadOnlyList<DocumentGrant> grants, CancellationToken ct);
     Task DeleteAsync(Guid id, string tenantId, CancellationToken ct);
     Task<IReadOnlyList<PrincipalSummary>> ListPrincipalsAsync(string tenantId, CancellationToken ct);

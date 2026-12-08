@@ -58,6 +58,21 @@ public sealed class DocumentManagementServiceTests
     }
 
     [Fact]
+    public async Task BatchDocumentReadIsDeduplicatedAndTenantScoped()
+    {
+        var repository = new InMemoryDocumentRepository(TimeProvider.System);
+        var ownDocument = Document();
+        var otherTenantDocument = ownDocument with { Id = Guid.NewGuid(), TenantId = "tenant-b" };
+        await repository.SaveAsync(ownDocument, default);
+        await repository.SaveAsync(otherTenantDocument, default);
+
+        var result = await repository.GetManyAsync([ownDocument.Id, ownDocument.Id, otherTenantDocument.Id], "tenant-a", default);
+
+        Assert.Single(result);
+        Assert.Equal(ownDocument.Id, result[0].Id);
+    }
+
+    [Fact]
     public async Task DeleteRejectsDocumentBeingProcessed()
     {
         var repository = new InMemoryDocumentRepository(TimeProvider.System);

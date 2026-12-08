@@ -51,6 +51,16 @@ public sealed class PostgresDocumentRepository(KnowledgeDbContext db, TimeProvid
         return d is null ? null : Map(d);
     }
 
+    public async Task<IReadOnlyList<DocumentRecord>> GetManyAsync(IEnumerable<Guid> ids, string tenantId, CancellationToken ct)
+    {
+        var documentIds = ids.Distinct().ToArray();
+        if (documentIds.Length == 0) return [];
+        return await db.Documents.AsNoTracking()
+            .Where(d => d.TenantId == tenantId && documentIds.Contains(d.Id))
+            .Select(d => Map(d))
+            .ToListAsync(ct);
+    }
+
     public async Task<DocumentRecord?> FindByContentHashAsync(string tenantId, string contentHash, CancellationToken ct)
     {
         var d = await db.Documents.AsNoTracking()
@@ -130,16 +140,18 @@ public sealed class PostgresDocumentRepository(KnowledgeDbContext db, TimeProvid
                 .SetProperty(d => d.FailureReason, (string?)null), ct);
     }
 
-    public async Task UpdateStateAsync(Guid id, string tenantId, DocumentState state, string? failureReason, CancellationToken ct)
+    public async Task<bool> TryTransitionStateAsync(Guid id, string tenantId, DocumentState expectedState, int expectedAttempts,
+        DocumentState state, string? failureReason, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        await db.Documents
-            .Where(d => d.Id == id && d.TenantId == tenantId)
+        var updated = await db.Documents
+            .Where(d => d.Id == id && d.TenantId == tenantId && d.State == expectedState && d.Attempts == expectedAttempts)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(d => d.State, state)
                 .SetProperty(d => d.FailureReason, failureReason)
                 .SetProperty(d => d.UpdatedAt, now)
                 .SetProperty(d => d.ProcessingStartedAt, state == DocumentState.Processing ? now : (DateTimeOffset?)null), ct);
+        return updated == 1;
     }
 
     public async Task ReplaceGrantsAsync(Guid id, string tenantId, IReadOnlyList<DocumentGrant> grants, CancellationToken ct)
@@ -179,6 +191,8 @@ public sealed class PostgresDocumentRepository(KnowledgeDbContext db, TimeProvid
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var row = await db.Documents.FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId, ct)
                   ?? throw new KeyNotFoundException();
+        if (row.State != DocumentState.Deleting)
+            throw new InvalidOperationException("A document must enter the deleting state before it can be removed.");
         db.Outbox.Add(new OutboxRow
         {
             Id = Guid.NewGuid(),

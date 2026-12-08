@@ -48,12 +48,15 @@ public sealed class QdrantHybridSearchTests
                 condition.GetProperty("match").GetProperty("value").GetString() == "user-1");
         }
 
-        var lexicalFilter = handler.SearchFilters.Single(document =>
-            document.GetProperty("must").EnumerateArray().Any(condition =>
-                condition.GetProperty("key").GetString() == "text"));
-        Assert.Equal("billing termination", lexicalFilter.GetProperty("must").EnumerateArray()
-            .Single(condition => condition.GetProperty("key").GetString() == "text")
-            .GetProperty("match").GetProperty("text").GetString());
+        var lexicalQuery = handler.QueryBodies.Single();
+        Assert.Equal("billing termination", lexicalQuery.GetProperty("query").GetProperty("text").GetString());
+        Assert.Equal("text", lexicalQuery.GetProperty("using").GetString());
+        Assert.Equal(10, lexicalQuery.GetProperty("limit").GetInt32());
+        Assert.Equal(new[] { "document_id", "document_name", "text" },
+            lexicalQuery.GetProperty("with_payload").EnumerateArray().Select(value => value.GetString()).ToArray());
+        Assert.Equal(0, handler.ScrollCalls);
+        Assert.Contains(handler.TextIndexSchemas, schema =>
+            schema.GetProperty("field_schema").GetProperty("scoring").GetProperty("type").GetString() == "bm25");
     }
 
     [Fact]
@@ -80,11 +83,22 @@ public sealed class QdrantHybridSearchTests
     private sealed class QdrantHandler : HttpMessageHandler
     {
         public ConcurrentBag<JsonElement> SearchFilters { get; } = [];
+        public ConcurrentBag<JsonElement> QueryBodies { get; } = [];
+        public ConcurrentBag<JsonElement> TextIndexSchemas { get; } = [];
+        public int ScrollCalls;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == HttpMethod.Get)
                 return Json("{\"result\":{\"status\":\"green\"}}");
+
+            if (request.Method == HttpMethod.Put && request.RequestUri!.AbsolutePath.EndsWith("/index", StringComparison.Ordinal))
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                if (body.RootElement.GetProperty("field_name").GetString() == "text")
+                    TextIndexSchemas.Add(body.RootElement.Clone());
+                return Json("{\"result\":{\"status\":\"ok\"}}");
+            }
 
             if (request.Method == HttpMethod.Put)
                 return Json("{\"result\":{\"status\":\"ok\"}}");
@@ -103,9 +117,10 @@ public sealed class QdrantHybridSearchTests
                 });
             }
 
-            if (request.RequestUri.AbsolutePath.EndsWith("/points/scroll", StringComparison.Ordinal))
+            if (request.RequestUri.AbsolutePath.EndsWith("/points/query", StringComparison.Ordinal))
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                QueryBodies.Add(body.RootElement.Clone());
                 SearchFilters.Add(JsonDocument.Parse(body.RootElement.GetProperty("filter").GetRawText()).RootElement.Clone());
                 return Json(new
                 {
@@ -113,11 +128,16 @@ public sealed class QdrantHybridSearchTests
                     {
                         points = new[]
                         {
-                            new { id = "1", payload = new { document_id = HybridDocument, document_name = "hybrid.md", text = "The billing termination period is thirty days." } }
-                        },
-                        next_page_offset = (string?)null
+                            new { id = "1", score = 0.91, payload = new { document_id = HybridDocument, document_name = "hybrid.md", text = "The billing termination period is thirty days." } }
+                        }
                     }
                 });
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith("/points/scroll", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref ScrollCalls);
+                throw new InvalidOperationException("Hybrid lexical retrieval should use Qdrant's ranked BM25 query, not scroll.");
             }
 
             throw new InvalidOperationException($"Unexpected Qdrant request {request.Method} {request.RequestUri}.");

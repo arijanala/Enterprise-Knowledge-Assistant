@@ -77,12 +77,14 @@ public sealed class OpenCodeCliClient(
             var executable = ResolveExecutable(options.Value.Executable);
             var prompt = request.BuildPrompt();
             var configuredDirectory = options.Value.WorkingDirectory;
-            var ownsDirectory = string.IsNullOrWhiteSpace(configuredDirectory);
-            var workingDirectory = ownsDirectory
-                ? Path.Combine(Path.GetTempPath(), "aegis-opencode-" + Guid.NewGuid().ToString("N"))
+            var baseDirectory = string.IsNullOrWhiteSpace(configuredDirectory)
+                ? Path.GetTempPath()
                 : Path.GetFullPath(configuredDirectory);
+            var workingDirectory = Path.Combine(baseDirectory, "aegis-opencode-" + Guid.NewGuid().ToString("N"));
+            var agentName = "rag-answer-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(workingDirectory);
-            var process = new Process { StartInfo = BuildStartInfo(executable, model, workingDirectory) };
+            await File.WriteAllTextAsync(Path.Combine(workingDirectory, "opencode.json"), CreateToolRestrictedConfig(agentName), ct);
+            var process = new Process { StartInfo = BuildStartInfo(executable, model, workingDirectory, agentName) };
             Task<(string Value, bool Truncated)>? stdoutTask = null;
             Task<(string Value, bool Truncated)>? stderrTask = null;
             try
@@ -151,12 +153,9 @@ public sealed class OpenCodeCliClient(
             finally
             {
                 process.Dispose();
-                if (ownsDirectory)
-                {
-                    try { Directory.Delete(workingDirectory, recursive: true); }
-                    catch (IOException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
-                    catch (UnauthorizedAccessException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
-                }
+                try { Directory.Delete(workingDirectory, recursive: true); }
+                catch (IOException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
+                catch (UnauthorizedAccessException ex) { logger.LogDebug(ex, "OpenCode temporary directory cleanup skipped"); }
             }
         }
         finally
@@ -165,7 +164,20 @@ public sealed class OpenCodeCliClient(
         }
     }
 
-    private ProcessStartInfo BuildStartInfo(string executable, string model, string workingDirectory)
+    internal static string CreateToolRestrictedConfig(string agentName) => JsonSerializer.Serialize(new
+    {
+        @agents = new Dictionary<string, object>
+        {
+            [agentName] = new
+            {
+                description = "Generates grounded RAG answers with all tools disabled.",
+                mode = "primary",
+                permissions = new[] { new { action = "*", resource = "*", effect = "deny" } }
+            }
+        }
+    });
+
+    private ProcessStartInfo BuildStartInfo(string executable, string model, string workingDirectory, string agentName)
     {
         var startInfo = new ProcessStartInfo(executable)
         {
@@ -180,6 +192,8 @@ public sealed class OpenCodeCliClient(
             StandardErrorEncoding = Encoding.UTF8
         };
         startInfo.ArgumentList.Add("run");
+        startInfo.ArgumentList.Add("--agent");
+        startInfo.ArgumentList.Add(agentName);
         startInfo.ArgumentList.Add("--model");
         startInfo.ArgumentList.Add(model);
         startInfo.ArgumentList.Add("--format");

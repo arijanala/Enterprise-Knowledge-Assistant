@@ -62,11 +62,18 @@ public sealed class QdrantVectorStore(
                 var schema = new
                 {
                     field_name = "text",
-                    field_schema = new { type = "text", tokenizer = "word", lowercase = true, min_token_len = 2, max_token_len = 64 }
+                    field_schema = new
+                    {
+                        type = "text",
+                        tokenizer = "word",
+                        lowercase = true,
+                        min_token_len = 2,
+                        max_token_len = 64,
+                        scoring = new { type = "bm25" }
+                    }
                 };
                 using var index = await http.PutAsJsonAsync($"collections/{Collection}/index", schema, ct);
-                if (index.StatusCode != HttpStatusCode.Conflict)
-                    index.EnsureSuccessStatusCode();
+                index.EnsureSuccessStatusCode();
             }
             _ensured = true;
         }
@@ -109,44 +116,27 @@ public sealed class QdrantVectorStore(
 
     private async Task<IReadOnlyList<RetrievedChunk>> SearchTextAsync(string question, AccessScope scope, int limit, CancellationToken ct)
     {
-        const int pageSize = 128;
+        // Qdrant applies BM25 against its indexed text payload and returns the true top-K
+        // matches. This avoids scrolling arbitrary points and downloading up to 1,000 texts
+        // for application-side scoring on every local Docker query.
         var maxCandidates = Math.Clamp(Retrieval.MaxKeywordCandidates, 100, 5000);
-        var hits = new List<RetrievedChunk>(Math.Min(maxCandidates, limit * 8));
-        var filter = BuildAccessFilter(scope, includeText: question);
-        JsonElement? offset = null;
-
-        while (hits.Count < maxCandidates)
+        var requestedLimit = Math.Clamp((long)limit * 5, 1, maxCandidates);
+        var body = new
         {
-            var body = new Dictionary<string, object?>
-            {
-                ["limit"] = Math.Min(pageSize, maxCandidates - hits.Count),
-                ["with_payload"] = true,
-                ["with_vector"] = false,
-                ["filter"] = filter
-            };
-            if (offset.HasValue) body["offset"] = offset.Value;
-
-            using var response = await http.PostAsJsonAsync($"collections/{Collection}/points/scroll", body, ct);
-            response.EnsureSuccessStatusCode();
-            var page = await response.Content.ReadFromJsonAsync<ScrollEnvelope>(cancellationToken: ct)
-                       ?? throw new InvalidOperationException("Qdrant returned an empty text-search page.");
-            foreach (var point in page.Result?.Points ?? [])
-            {
-                if (point.Payload is null || point.Payload.DocumentId == Guid.Empty || string.IsNullOrWhiteSpace(point.Payload.Text)) continue;
-                hits.Add(new RetrievedChunk(point.Payload.DocumentId, point.Payload.Name ?? "Document", point.Payload.Text, 0));
-            }
-
-            offset = page.Result?.NextPageOffset;
-            if (page.Result is null || page.Result.Points.Count < pageSize || offset is null || offset.Value.ValueKind == JsonValueKind.Null) break;
-        }
-
-        return Bm25ChunkReranker.Score(question, hits)
-            .Select((item, index) => (item.Chunk with { Score = item.Score }, item.Score, index))
-            .Where(item => item.Score > 0)
-            .OrderByDescending(item => item.Score)
-            .ThenBy(item => item.index)
-            .Take(Math.Min(maxCandidates, Math.Max(limit * 5, limit)))
-            .Select(item => item.Item1)
+            query = new { text = question },
+            @using = "text",
+            limit = (int)requestedLimit,
+            with_payload = new[] { "document_id", "document_name", "text" },
+            with_vector = false,
+            filter = BuildAccessFilter(scope)
+        };
+        using var response = await http.PostAsJsonAsync($"collections/{Collection}/points/query", body, ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<QueryEnvelope>(cancellationToken: ct)
+                     ?? throw new InvalidOperationException("Qdrant returned an empty text-search response.");
+        return (result.Result?.Points ?? [])
+            .Where(point => point.Payload is not null && point.Payload.DocumentId != Guid.Empty && !string.IsNullOrWhiteSpace(point.Payload.Text))
+            .Select(point => new RetrievedChunk(point.Payload!.DocumentId, point.Payload.Name ?? "Document", point.Payload.Text!, point.Score))
             .ToArray();
     }
 
@@ -308,15 +298,14 @@ public sealed class QdrantVectorStore(
         [JsonPropertyName("result")] public List<Point> Result { get; set; } = [];
     }
 
-    private sealed class ScrollEnvelope
+    private sealed class QueryEnvelope
     {
-        [JsonPropertyName("result")] public ScrollResult? Result { get; set; }
+        [JsonPropertyName("result")] public QueryResult? Result { get; set; }
     }
 
-    private sealed class ScrollResult
+    private sealed class QueryResult
     {
         [JsonPropertyName("points")] public List<Point> Points { get; set; } = [];
-        [JsonPropertyName("next_page_offset")] public JsonElement? NextPageOffset { get; set; }
     }
 
     private sealed class Point

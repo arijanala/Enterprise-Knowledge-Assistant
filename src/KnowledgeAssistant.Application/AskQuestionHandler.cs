@@ -57,12 +57,8 @@ public sealed class AskQuestionHandler(
             // PostgreSQL is authoritative. Recheck every point before any passage reaches the model.
             // This makes ACL revocation effective even if a Qdrant payload update is delayed.
             var candidateIds = chunks.Select(c => c.DocumentId).Distinct().ToArray();
-            var records = new Dictionary<Guid, DocumentRecord>();
-            foreach (var id in candidateIds)
-            {
-                var document = await documents.GetAsync(id, scope.TenantId, ct);
-                if (document is not null) records[id] = document;
-            }
+            var records = (await documents.GetManyAsync(candidateIds, scope.TenantId, ct))
+                .ToDictionary(document => document.Id);
 
             var grants = await documents.GetGrantsAsync(records.Keys, ct);
             var authorizedCandidates = chunks

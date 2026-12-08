@@ -54,7 +54,15 @@ public sealed class DocumentIngestionHandler(
 
             var grants = await documents.GetGrantsAsync([document.Id], ct);
             await vectorIndex.ReplaceDocumentChunksAsync(document, grants, vectors, ct);
-            await documents.UpdateStateAsync(document.Id, document.TenantId, DocumentState.Ready, null, ct);
+            var transitioned = await documents.TryTransitionStateAsync(document.Id, document.TenantId,
+                DocumentState.Processing, document.Attempts, DocumentState.Ready, null, ct);
+            if (!transitioned)
+            {
+                var current = await documents.GetAsync(document.Id, document.TenantId, ct);
+                if (current is null || current.State == DocumentState.Deleting)
+                    await vectorIndex.DeleteDocumentAsync(document.TenantId, document.Id, ct);
+                throw new InvalidOperationException("The ingestion lease expired or the document changed before ingestion could complete.");
+            }
 
             RagTelemetry.IngestionDocuments.Add(1, new KeyValuePair<string, object?>("outcome", "ready"));
             RagTelemetry.IngestedChunks.Record(vectors.Length, new KeyValuePair<string, object?>("tenant.id", document.TenantId));
@@ -70,7 +78,8 @@ public sealed class DocumentIngestionHandler(
             if (reason.Length > 500) reason = reason[..500];
             try
             {
-                await documents.UpdateStateAsync(document.Id, document.TenantId, DocumentState.Failed, reason, CancellationToken.None);
+                await documents.TryTransitionStateAsync(document.Id, document.TenantId,
+                    DocumentState.Processing, document.Attempts, DocumentState.Failed, reason, CancellationToken.None);
             }
             catch (Exception stateEx)
             {

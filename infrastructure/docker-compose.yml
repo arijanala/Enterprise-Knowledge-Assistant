@@ -121,10 +121,13 @@ services:
       Ui__ClientId: "knowledge-ui"
       Ui__ApiBaseUrl: "http://api:8080/"
       DataProtection__KeysPath: "/home/app/.aspnet/DataProtection-Keys"
+      Cache__RedisConfiguration: "redis:6379"
     volumes:
       - "ui-keys:/home/app/.aspnet/DataProtection-Keys"
     depends_on:
       api:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
@@ -134,6 +137,17 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
 
   postgres:
     image: postgres:17-alpine
@@ -153,7 +167,7 @@ services:
       retries: 20
 
   qdrant:
-    image: qdrant/qdrant:v1.16.2
+    image: qdrant/qdrant:v1.20.0
     restart: unless-stopped
     ports: ["127.0.0.1:6333:6333"]
     volumes: ["qdrant-data:/qdrant/storage"]
@@ -244,3 +258,4 @@ volumes:
   opencode-data: {}
   opencode-config: {}
   ui-keys: {}
+  redis-data: {}

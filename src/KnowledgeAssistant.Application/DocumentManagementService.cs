@@ -47,12 +47,13 @@ public sealed class DocumentManagementService(
     {
         var document = await documents.GetAsync(id, tenantId, ct);
         if (document is null) return false;
-        if (document.State == DocumentState.Processing)
-            throw new ConflictException("The document is being processed. Retry deletion after ingestion completes.");
+        if (document.State is DocumentState.Processing or DocumentState.Deleting)
+            throw new ConflictException("The document is already being processed or deleted. Retry when that operation completes.");
 
         // Mark the row first so the worker cannot claim it again, then remove the original file
         // and the authoritative row. The outbox message deletes vector points durably.
-        await documents.UpdateStateAsync(id, tenantId, DocumentState.Deleting, null, ct);
+        if (!await documents.TryTransitionStateAsync(id, tenantId, document.State, document.Attempts, DocumentState.Deleting, null, ct))
+            throw new ConflictException("The document changed while deletion was starting. Retry the operation.");
         try
         {
             await storage.DeleteAsync(document.StorageKey, ct);
@@ -73,7 +74,8 @@ public sealed class DocumentManagementService(
         var document = await documents.GetAsync(id, tenantId, ct) ?? throw new ResourceNotFoundException("Document not found.");
         if (document.State is DocumentState.Processing or DocumentState.Deleting)
             throw new ConflictException("The document cannot be reindexed in its current state.");
-        await documents.UpdateStateAsync(id, tenantId, DocumentState.Pending, null, ct);
+        if (!await documents.TryTransitionStateAsync(id, tenantId, document.State, document.Attempts, DocumentState.Pending, null, ct))
+            throw new ConflictException("The document changed while reindexing was starting. Retry the operation.");
         logger.LogInformation("Document {DocumentId} queued for reindex at {QueuedAt}", id, clock.GetUtcNow());
     }
 

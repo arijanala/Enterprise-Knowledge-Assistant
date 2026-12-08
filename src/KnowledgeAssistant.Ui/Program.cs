@@ -14,7 +14,19 @@ var uiOptions = builder.Configuration.GetSection(UiOptions.SectionName).Get<UiOp
 
 builder.Services.AddRazorPages();
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddDistributedMemoryCache();
+var redisConfiguration = builder.Configuration["Cache:RedisConfiguration"];
+if (!string.IsNullOrWhiteSpace(redisConfiguration))
+{
+    builder.Services.AddStackExchangeRedisCache(options => options.Configuration = redisConfiguration);
+}
+else if (builder.Environment.IsProduction())
+{
+    throw new InvalidOperationException("Cache:RedisConfiguration must be set in Production so UI sessions are shared and persistent.");
+}
+else
+{
+    builder.Services.AddDistributedMemoryCache();
+}
 // The browser receives an opaque session key; the ticket (and Keycloak tokens) stay server-side.
 builder.Services.AddSingleton<ITicketStore, DistributedCacheTicketStore>();
 builder.Services.AddScoped<TokenService>();
