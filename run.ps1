@@ -210,9 +210,11 @@ function Start-ManagedProcess([string]$Name, [string]$DllPath, [string]$WorkingD
 
 $ApiPort = [int](Get-EnvFileSetting 'API_PORT' '5224')
 $WorkerPort = [int](Get-EnvFileSetting 'WORKER_PORT' '5225')
+$UiPort = [int](Get-EnvFileSetting 'UI_PORT' '3001')
 $KeycloakPort = [int](Get-EnvFileSetting 'KEYCLOAK_PORT' '8080')
 $ApiUrl = "http://localhost:$ApiPort"
 $WorkerUrl = "http://localhost:$WorkerPort"
+$UiUrl = "http://localhost:$UiPort"
 
 if ($RemoveVolumes -and -not $Stop) {
     throw '-RemoveVolumes only applies together with -Stop.'
@@ -230,7 +232,7 @@ if ($Stop) {
     }
     elseif ($Local -and -not $StopInfrastructure) {
         # Local mode owns only the host API/worker; leave dependencies running by default.
-        Write-Host 'Stopped API and worker. Docker dependencies are still running.'
+        Write-Host 'Stopped API, worker and UI. Docker dependencies are still running.'
     }
     else {
         Invoke-Compose 'Stopping the Compose stack' @('--profile', 'app', 'down')
@@ -240,7 +242,7 @@ if ($Stop) {
 
 if ($Local) {
     if (Test-Path -LiteralPath $ProcessFile) {
-        throw 'A managed API/worker launch is already recorded. Run .\run.ps1 -Stop first.'
+        throw 'A managed API/worker/UI launch is already recorded. Run .\run.ps1 -Stop first.'
     }
 
     if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 10 SDK is required.' }
@@ -279,10 +281,11 @@ if ($Local) {
     New-Item -ItemType Directory -Force -Path $RunDirectory | Out-Null
     $apiDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Api/bin/Release/net10.0/KnowledgeAssistant.Api.dll'
     $workerDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Worker/bin/Release/net10.0/KnowledgeAssistant.Worker.dll'
-    if (-not (Test-Path -LiteralPath $apiDll) -or -not (Test-Path -LiteralPath $workerDll)) {
+    $uiDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Ui/bin/Release/net10.0/KnowledgeAssistant.Ui.dll'
+    if (-not (Test-Path -LiteralPath $apiDll) -or -not (Test-Path -LiteralPath $workerDll) -or -not (Test-Path -LiteralPath $uiDll)) {
         throw 'Release assemblies are missing. Run without -SkipBuild.'
     }
-    foreach ($port in @($ApiPort, $WorkerPort)) {
+    foreach ($port in @($ApiPort, $WorkerPort, $UiPort)) {
         if (Test-TcpPortOpen $port) { throw "Port $port is already in use. Stop the existing service before launching this workspace." }
     }
 
@@ -294,6 +297,12 @@ if ($Local) {
     $oldAspNetEnvironment = $env:ASPNETCORE_ENVIRONMENT
     $oldDotNetEnvironment = $env:DOTNET_ENVIRONMENT
     $oldAutoMigrate = $env:Database__AutoMigrate
+    $oldUiAuthority = $env:Ui__Authority
+    $oldUiMetadata = $env:Ui__MetadataAddress
+    $oldUiClientId = $env:Ui__ClientId
+    $oldUiApiBaseUrl = $env:Ui__ApiBaseUrl
+    $oldUiRequireHttps = $env:Ui__RequireHttpsMetadata
+    $oldDataProtectionKeys = $env:DataProtection__KeysPath
     $started = @()
     try {
         $env:OpenCode__Model = $modelSettings.Model
@@ -310,6 +319,14 @@ if ($Local) {
         $started += Start-ManagedProcess 'API' $apiDll (Split-Path -Parent $apiDll)
         Remove-Item Env:ASPNETCORE_URLS -ErrorAction SilentlyContinue
         $started += Start-ManagedProcess 'Worker' $workerDll (Split-Path -Parent $workerDll)
+        $env:Ui__Authority = "http://localhost:$KeycloakPort/realms/aegis"
+        $env:Ui__MetadataAddress = ''
+        $env:Ui__ClientId = 'knowledge-ui'
+        $env:Ui__ApiBaseUrl = $ApiUrl
+        $env:Ui__RequireHttpsMetadata = 'false'
+        $env:DataProtection__KeysPath = Join-Path $ProjectRoot 'data/keys'
+        $env:ASPNETCORE_URLS = $UiUrl
+        $started += Start-ManagedProcess 'UI' $uiDll (Split-Path -Parent $uiDll)
     }
     catch {
         foreach ($entry in $started) { Stop-Process -Id $entry.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -324,12 +341,19 @@ if ($Local) {
         if ($null -eq $oldAspNetEnvironment) { Remove-Item Env:ASPNETCORE_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_ENVIRONMENT = $oldAspNetEnvironment }
         if ($null -eq $oldDotNetEnvironment) { Remove-Item Env:DOTNET_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:DOTNET_ENVIRONMENT = $oldDotNetEnvironment }
         if ($null -eq $oldAutoMigrate) { Remove-Item Env:Database__AutoMigrate -ErrorAction SilentlyContinue } else { $env:Database__AutoMigrate = $oldAutoMigrate }
+        if ($null -eq $oldUiAuthority) { Remove-Item Env:Ui__Authority -ErrorAction SilentlyContinue } else { $env:Ui__Authority = $oldUiAuthority }
+        if ($null -eq $oldUiMetadata) { Remove-Item Env:Ui__MetadataAddress -ErrorAction SilentlyContinue } else { $env:Ui__MetadataAddress = $oldUiMetadata }
+        if ($null -eq $oldUiClientId) { Remove-Item Env:Ui__ClientId -ErrorAction SilentlyContinue } else { $env:Ui__ClientId = $oldUiClientId }
+        if ($null -eq $oldUiApiBaseUrl) { Remove-Item Env:Ui__ApiBaseUrl -ErrorAction SilentlyContinue } else { $env:Ui__ApiBaseUrl = $oldUiApiBaseUrl }
+        if ($null -eq $oldUiRequireHttps) { Remove-Item Env:Ui__RequireHttpsMetadata -ErrorAction SilentlyContinue } else { $env:Ui__RequireHttpsMetadata = $oldUiRequireHttps }
+        if ($null -eq $oldDataProtectionKeys) { Remove-Item Env:DataProtection__KeysPath -ErrorAction SilentlyContinue } else { $env:DataProtection__KeysPath = $oldDataProtectionKeys }
     }
 
     $started | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ProcessFile -Encoding UTF8
     try {
         Wait-Http "$ApiUrl/health/ready" 'API' $ReadyTimeoutSeconds $started[0].ProcessId $started[0].StderrPath
         Wait-Http "$WorkerUrl/health/ready" 'Worker' $ReadyTimeoutSeconds $started[1].ProcessId $started[1].StderrPath
+        Wait-Http "$UiUrl/health/live" 'UI' $ReadyTimeoutSeconds $started[2].ProcessId $started[2].StderrPath
     }
     catch {
         Stop-ManagedProcesses
@@ -338,10 +362,11 @@ if ($Local) {
 
     Write-Host ''
     Write-Host 'Aegis Knowledge is ready (host mode).' -ForegroundColor Green
+    Write-Host "UI:     $UiUrl"
     Write-Host "API:    $ApiUrl"
     Write-Host "Worker: $WorkerUrl"
     Write-Host "Logs:   $RunDirectory"
-    Write-Host 'Stop API and worker with: .\run.ps1 -Stop'
+    Write-Host 'Stop the host processes with: .\run.ps1 -Stop'
     Write-Host 'Stop them and Docker dependencies with: .\run.ps1 -Stop -StopInfrastructure'
     return
 }
@@ -356,9 +381,9 @@ if (-not (Test-DockerEngine)) {
 
 $stackRunning = Test-ComposeStackRunning
 if (-not $stackRunning) {
-    foreach ($port in @($ApiPort, $WorkerPort)) {
+    foreach ($port in @($ApiPort, $WorkerPort, $UiPort)) {
         if (Test-TcpPortOpen $port) {
-            throw "Port $port is already in use. Stop the host-mode API/worker with '.\run.ps1 -Stop' and retry."
+            throw "Port $port is already in use. Stop the host-mode processes with '.\run.ps1 -Stop' and retry."
         }
     }
 }
@@ -395,9 +420,11 @@ finally {
 
 Wait-Http "$ApiUrl/health/ready" 'API container' $ReadyTimeoutSeconds
 Wait-Http "$WorkerUrl/health/ready" 'Worker container' $ReadyTimeoutSeconds
+Wait-Http "$UiUrl/health/live" 'UI container' $ReadyTimeoutSeconds
 
 Write-Host ''
 Write-Host 'Aegis Knowledge is ready (containers).' -ForegroundColor Green
+Write-Host "UI:         $UiUrl"
 Write-Host "API:        $ApiUrl"
 Write-Host "Worker:     $WorkerUrl"
 Write-Host "Keycloak:   http://localhost:$KeycloakPort"

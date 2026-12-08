@@ -1,0 +1,12 @@
+@page
+@model SignedOutModel
+@{
+    ViewData["Title"] = "Signed out";
+}
+
+<section class="card narrow">
+    <span class="eyebrow">Session ended</span>
+    <h1>You’re signed out</h1>
+    <p class="muted">Your Aegis Knowledge session has ended.</p>
+    <a class="btn btn-primary" asp-page="/SignIn">Sign in again</a>
+</section>

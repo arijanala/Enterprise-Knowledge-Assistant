@@ -1,15 +1,17 @@
 # Architecture
 
-Aegis Knowledge is a modular monolith plus a separate worker host.
+Aegis Knowledge is a modular monolith plus a separate worker host and a server-rendered UI.
 
 ```
-Client ──JWT──> API (ASP.NET Core)
-                 │  auth, tenant scope, endpoints, rate limits
-                 │
-                 ├──> PostgreSQL  (authoritative: documents, grants, outbox, ingestion state)
-                 ├──> Qdrant      (filtered vector index of chunk payloads)
-                 ├──> TEI/BGE     (embeddings)
-                 └──> OpenCode    (configurable free/local LLM)
+Browser ──cookie──> UI (Razor Pages)
+                       │  OIDC code + PKCE, server-side ticket store
+                       └──Bearer JWT──> API (ASP.NET Core)
+                                          │  auth, tenant scope, endpoints, rate limits
+                                          │
+                                          ├──> PostgreSQL  (authoritative: documents, grants, outbox, ingestion state)
+                                          ├──> Qdrant      (filtered vector index of chunk payloads)
+                                          ├──> TEI/BGE     (embeddings)
+                                          └──> OpenCode    (configurable free/local LLM)
 
 Worker ──> PostgreSQL (claim pending documents / outbox messages)
         ──> storage, extractors, chunker, embeddings
@@ -25,10 +27,21 @@ Worker ──> PostgreSQL (claim pending documents / outbox messages)
 | `KnowledgeAssistant.Infrastructure` | EF Core/PostgreSQL, Qdrant adapter, local storage, text extraction, chunking, embedding client, OpenCode client, outbox dispatcher, health checks, observability, migrations. |
 | `KnowledgeAssistant.Api` | JWT auth, claim-derived scope, endpoints, Problem Details, rate limits, health and metrics. |
 | `KnowledgeAssistant.Worker` | `IngestionWorker` and `OutboxWorker`. |
+| `KnowledgeAssistant.Ui` | Razor Pages front end: OIDC sign-in, API client, document and admin pages, chat with citations. |
 
 API handlers depend on application contracts; only infrastructure knows PostgreSQL, Qdrant, BGE and
 OpenCode. PostgreSQL is authoritative for documents, ACLs and queue state. Qdrant is a derived index
 that can be rebuilt from PostgreSQL and the stored originals.
+
+## UI request path
+
+1. The browser opens a protected page and is challenged through Keycloak (authorization code + PKCE).
+2. The UI stores the authentication ticket and Keycloak tokens in a server-side `ITicketStore`; the
+   browser receives only an opaque session cookie.
+3. Page handlers call the API server-side with the user's bearer token. Tokens are refreshed before
+   expiry; a failed refresh clears the session and restarts sign-in.
+4. Downloads are proxied through the UI, so tokens are never exposed to JavaScript.
+5. The API derives tenant and subject from the token, so the UI never sends tenant or user IDs.
 
 ## Chat request path
 

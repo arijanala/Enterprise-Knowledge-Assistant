@@ -1,0 +1,138 @@
+@page
+@model AdminModel
+@{
+    ViewData["Title"] = "Admin";
+    var tenant = User.FindFirst("tenant_id")?.Value ?? "unknown";
+}
+
+<section class="page-heading">
+    <div>
+        <span class="eyebrow">Tenant administration</span>
+        <h1>Admin console</h1>
+        <p class="muted">
+            Tenant <strong>@tenant</strong>. Grants are explicit read grants; the API never trusts
+            tenant or user IDs supplied by the browser.
+        </p>
+    </div>
+    <a class="btn btn-primary" asp-page="/Documents">Upload documents</a>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="alert alert-error" role="alert">@Model.ErrorMessage</div>
+}
+
+<section class="card">
+    <div class="section-heading">
+        <div>
+            <h2>Known principals</h2>
+            <p class="muted">Principals referenced by existing ACLs. User grants use the Keycloak <code>sub</code> UUID.</p>
+        </div>
+    </div>
+    @if (Model.Principals.Count == 0)
+    {
+        <p class="muted">No principals have grants yet. Add the first one below.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Type</th>
+                        <th>Principal</th>
+                        <th>Grants</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var principal in Model.Principals)
+                    {
+                        <tr>
+                            <td><span class="badge badge-tenant">@principal.PrincipalType</span></td>
+                            <td><code>@principal.PrincipalId</code></td>
+                            <td>@principal.GrantCount</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+<section class="stack-lg">
+    <div class="section-heading">
+        <div>
+            <h2>All documents</h2>
+            <p class="muted">Including pending and failed ingestion, visible to administrators only.</p>
+        </div>
+    </div>
+
+    @if (Model.Documents.Count == 0)
+    {
+        <div class="card empty">
+            <p>No documents in this tenant yet.</p>
+            <a class="btn btn-primary" asp-page="/Documents">Upload the first document</a>
+        </div>
+    }
+    else
+    {
+        @foreach (var document in Model.Documents)
+        {
+            <article class="card admin-document" id="document-@document.Id">
+                <header class="admin-document-head">
+                    <div>
+                        <h3>@document.Name</h3>
+                        <p class="muted small">
+                            @document.Department · @DisplayFormat.Size(document.SizeBytes) ·
+                            updated @(document.UpdatedAt?.ToLocalTime().ToString("g") ?? "—")
+                        </p>
+                    </div>
+                    <div class="row-actions">
+                        <span class="badge badge-@document.State.ToLowerInvariant()">@document.State</span>
+                        <a class="btn btn-small btn-quiet" asp-page="/Documents" asp-page-handler="Download" asp-route-id="@document.Id">Download</a>
+                    </div>
+                </header>
+
+                @if (!string.IsNullOrWhiteSpace(document.FailureReason))
+                {
+                    <p class="error-text small">@document.FailureReason</p>
+                }
+
+                <div class="grant-chips">
+                    @if (document.Grants.Count == 0)
+                    {
+                        <span class="muted small">No grants. Only tenant administrators can read it.</span>
+                    }
+                    else
+                    {
+                        @foreach (var grant in document.Grants)
+                        {
+                            <span class="grant-chip"><strong>@grant.PrincipalType</strong>:@grant.PrincipalId</span>
+                        }
+                    }
+                </div>
+
+                <form method="post" asp-page-handler="Permissions" class="grant-form">
+                    <input type="hidden" name="id" value="@document.Id" />
+                    <label for="grants-@document.Id">Access grants</label>
+                    <textarea id="grants-@document.Id" name="grants" rows="3"
+                              placeholder="Group:engineering&#10;User:11111111-1111-1111-1111-111111111111&#10;Role:employee">@AdminModel.FormatGrants(document.Grants)</textarea>
+                    <div class="form-foot">
+                        <span class="muted small">One grant per line: <code>User:&lt;id&gt;</code>, <code>Group:&lt;name&gt;</code> or <code>Role:&lt;name&gt;</code>. Leave empty to revoke all.</span>
+                        <button type="submit" class="btn btn-primary btn-small">Save access</button>
+                    </div>
+                </form>
+
+                <div class="row-actions">
+                    <form method="post" asp-page-handler="Reindex" asp-route-id="@document.Id" class="inline-form">
+                        <button type="submit" class="btn btn-small btn-quiet">Reindex</button>
+                    </form>
+                    <form method="post" asp-page-handler="Delete" asp-route-id="@document.Id" class="inline-form"
+                          data-confirm="Delete '@document.Name' for the whole tenant?">
+                        <button type="submit" class="btn btn-small btn-danger">Delete</button>
+                    </form>
+                </div>
+            </article>
+        }
+    }
+</section>

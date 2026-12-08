@@ -11,6 +11,7 @@ RUN apt-get update \
     && mkdir -p /app/data/documents \
                 /home/app/.local/share/opencode \
                 /home/app/.config/opencode \
+                /home/app/.aspnet/DataProtection-Keys \
     && chown -R app:app /app /home/app
 
 ENV ASPNETCORE_URLS=http://+:8080 \
@@ -67,14 +68,18 @@ COPY src/KnowledgeAssistant.Application/KnowledgeAssistant.Application.csproj sr
 COPY src/KnowledgeAssistant.Infrastructure/KnowledgeAssistant.Infrastructure.csproj src/KnowledgeAssistant.Infrastructure/
 COPY src/KnowledgeAssistant.Api/KnowledgeAssistant.Api.csproj src/KnowledgeAssistant.Api/
 COPY src/KnowledgeAssistant.Worker/KnowledgeAssistant.Worker.csproj src/KnowledgeAssistant.Worker/
+COPY src/KnowledgeAssistant.Ui/KnowledgeAssistant.Ui.csproj src/KnowledgeAssistant.Ui/
 RUN dotnet restore src/KnowledgeAssistant.Api/KnowledgeAssistant.Api.csproj \
-    && dotnet restore src/KnowledgeAssistant.Worker/KnowledgeAssistant.Worker.csproj
+    && dotnet restore src/KnowledgeAssistant.Worker/KnowledgeAssistant.Worker.csproj \
+    && dotnet restore src/KnowledgeAssistant.Ui/KnowledgeAssistant.Ui.csproj
 
 COPY src/ src/
 RUN dotnet publish src/KnowledgeAssistant.Api/KnowledgeAssistant.Api.csproj \
         --configuration Release --output /out/api --no-restore \
     && dotnet publish src/KnowledgeAssistant.Worker/KnowledgeAssistant.Worker.csproj \
-        --configuration Release --output /out/worker --no-restore
+        --configuration Release --output /out/worker --no-restore \
+    && dotnet publish src/KnowledgeAssistant.Ui/KnowledgeAssistant.Ui.csproj \
+        --configuration Release --output /out/ui --no-restore
 
 # ---------- worker image (no LLM/OpenCode dependency) ----------
 FROM runtime AS worker
@@ -84,6 +89,15 @@ USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -fsS http://localhost:8080/health/live >/dev/null || exit 1
 ENTRYPOINT ["dotnet", "KnowledgeAssistant.Worker.dll"]
+
+# ---------- UI image ----------
+FROM runtime AS ui
+COPY --from=build --chown=app:app /out/ui ./
+ENV DataProtection__KeysPath=/home/app/.aspnet/DataProtection-Keys
+USER app
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -fsS http://localhost:8080/health/live >/dev/null || exit 1
+ENTRYPOINT ["dotnet", "KnowledgeAssistant.Ui.dll"]
 
 # ---------- API image (includes the OpenCode CLI) ----------
 FROM api-runtime AS api

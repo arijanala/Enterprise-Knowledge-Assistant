@@ -1,0 +1,137 @@
+@page
+@model DocumentsModel
+@{
+    ViewData["Title"] = "Documents";
+}
+
+<section class="page-heading">
+    <div>
+        <span class="eyebrow">Corpus</span>
+        <h1>Documents</h1>
+        <p class="muted">
+            Showing documents your tenant and grants make readable. Administrators also see lifecycle
+            state, failures and management actions.
+        </p>
+    </div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="alert alert-error" role="alert">@Model.ErrorMessage</div>
+}
+
+@if (Model.IsAdministrator)
+{
+    <section class="card">
+        <div class="section-heading">
+            <div>
+                <h2>Upload a document</h2>
+                <p class="muted">PDF, DOCX, TXT or Markdown up to 25 MB. Ingestion runs asynchronously.</p>
+            </div>
+        </div>
+        <form method="post" asp-page-handler="Upload" enctype="multipart/form-data" class="upload-form">
+            <div class="field">
+                <label for="file">File</label>
+                <input type="file" id="file" name="file" accept=".pdf,.docx,.txt,.md" required />
+            </div>
+            <div class="field">
+                <label for="department">Department</label>
+                <input type="text" id="department" name="department" placeholder="Engineering" maxlength="100" />
+            </div>
+            <button type="submit" class="btn btn-primary">Upload</button>
+        </form>
+    </section>
+}
+
+<section class="card">
+    <div class="section-heading">
+        <div>
+            <h2>Readable corpus</h2>
+            <p class="muted">@Model.Documents.Count document(s)</p>
+        </div>
+    </div>
+
+    @if (Model.Documents.Count == 0)
+    {
+        <div class="empty">
+            <p>No readable documents yet.</p>
+            @if (Model.IsAdministrator)
+            {
+                <p class="muted">Upload a file above, then grant access from the admin console.</p>
+            }
+            else
+            {
+                <p class="muted">Ask a tenant administrator to grant your user, group or role access.</p>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Department</th>
+                        <th>State</th>
+                        <th>Size</th>
+                        <th>Updated</th>
+                        <th class="align-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var document in Model.Documents)
+                    {
+                        <tr id="document-@document.Id">
+                            <td>
+                                <strong>@document.Name</strong>
+                                <div class="muted small">@document.ContentType</div>
+                            </td>
+                            <td>@document.Department</td>
+                            <td>
+                                <span class="badge badge-@document.State.ToLowerInvariant()">@document.State</span>
+                                @if (Model.IsAdministrator && document.Attempts > 0)
+                                {
+                                    <div class="muted small">attempts: @document.Attempts</div>
+                                }
+                            </td>
+                            <td>@DisplayFormat.Size(document.SizeBytes)</td>
+                            <td>@(document.UpdatedAt?.ToLocalTime().ToString("g") ?? "—")</td>
+                            <td>
+                                <div class="row-actions">
+                                    <a class="btn btn-small btn-quiet" asp-page-handler="Download" asp-route-id="@document.Id">Download</a>
+                                    @if (Model.IsAdministrator)
+                                    {
+                                        <form method="post" asp-page-handler="Reindex" asp-route-id="@document.Id" class="inline-form">
+                                            <button type="submit" class="btn btn-small btn-quiet">Reindex</button>
+                                        </form>
+                                        <form method="post" asp-page-handler="Delete" asp-route-id="@document.Id" class="inline-form"
+                                              data-confirm="Delete '@document.Name' and remove it from the index?">
+                                            <button type="submit" class="btn btn-small btn-danger">Delete</button>
+                                        </form>
+                                    }
+                                </div>
+                                @if (Model.IsAdministrator && !string.IsNullOrWhiteSpace(document.FailureReason))
+                                {
+                                    <div class="error-text small">@document.FailureReason</div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@if (Model.IsAdministrator)
+{
+    <section class="card card-muted">
+        <h2>Manage access</h2>
+        <p class="muted">
+            Grant or revoke user, group and role access from the
+            <a asp-page="/Admin">admin console</a>. Documents only become retrievable after ingestion
+            reaches <code>Ready</code>.
+        </p>
+    </section>
+}

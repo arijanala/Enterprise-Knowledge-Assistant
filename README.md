@@ -1,9 +1,10 @@
 # Aegis Knowledge
 
 Secure, tenant-aware retrieval-augmented generation (RAG) for .NET 10. The backend is a modular
-monolith (API) plus a separate ingestion/outbox worker. PostgreSQL is authoritative for documents,
-ACLs and ingestion state; Qdrant is a filtered index; Keycloak issues identity; BGE-small provides
-embeddings; OpenCode runs a configurable free/local model.
+monolith (API) plus a separate ingestion/outbox worker. A server-rendered Razor Pages UI provides the
+browser experience. PostgreSQL is authoritative for documents, ACLs and ingestion state; Qdrant is a
+filtered index; Keycloak issues identity; BGE-small provides embeddings; OpenCode runs a configurable
+free/local model.
 
 ## What is implemented
 
@@ -33,6 +34,10 @@ embeddings; OpenCode runs a configurable free/local model.
 - **Evaluation and tests** — a deterministic evaluation harness with a 50-case synthetic dataset,
   unit tests, integration tests, and security tests that exercise the real API through
   `WebApplicationFactory`.
+- **Web UI** — a server-rendered Razor Pages application with Keycloak sign-in, document browsing and
+  upload, ACL administration, and grounded chat with citations. The browser never receives Keycloak
+  tokens; the UI keeps the authentication ticket server-side and calls the API with the user's bearer
+  token.
 
 ## Repository layout
 
@@ -43,6 +48,7 @@ embeddings; OpenCode runs a configurable free/local model.
 | `src/KnowledgeAssistant.Infrastructure` | EF Core/PostgreSQL, Qdrant, storage, extraction, embedding, OpenCode, outbox, health, observability, migrations. |
 | `src/KnowledgeAssistant.Api` | JWT auth, tenant scope, endpoints, rate limits, Problem Details, health and metrics endpoints. |
 | `src/KnowledgeAssistant.Worker` | Durable ingestion and outbox hosted services. |
+| `src/KnowledgeAssistant.Ui` | Razor Pages UI: OIDC sign-in, document browsing/upload, ACL admin, chat with citations. |
 | `tests/*` | Unit, integration, security and evaluation tests. |
 | `infrastructure/*` | Docker Compose, Keycloak demo realm, Prometheus, Grafana provisioning/dashboard. |
 
@@ -56,9 +62,9 @@ so the host does not need the .NET SDK or OpenCode.
 .\run.ps1
 ```
 
-This builds an API image that already contains the pinned OpenCode CLI, plus a smaller worker image,
-and starts PostgreSQL, Qdrant, Keycloak (demo realm), embeddings, Prometheus, Grafana, the API and the
-worker. The launcher waits for both application readiness probes before returning.
+This builds an API image that already contains the pinned OpenCode CLI, plus smaller worker and UI
+images, and starts PostgreSQL, Qdrant, Keycloak (demo realm), embeddings, Prometheus, Grafana, the
+API, the worker and the UI. The launcher waits for the application readiness probes before returning.
 
 Optional settings:
 
@@ -77,10 +83,11 @@ Optional settings:
 ```
 
 Copy `infrastructure/.env.example` to `infrastructure/.env` to override ports, passwords or the
-default model. Never commit `infrastructure/.env`. The API is published on
-<http://localhost:5224>, the worker on <http://localhost:5225>, Keycloak on
-<http://localhost:8080>, Prometheus on <http://localhost:9090> and Grafana on
-<http://localhost:3000> (`admin` / `local-development-only` by default).
+default model. Never commit `infrastructure/.env`. The UI is published on
+<http://localhost:3001>, the API on <http://localhost:5224>, the worker on
+<http://localhost:5225>, Keycloak on <http://localhost:8080>, Prometheus on
+<http://localhost:9090> and Grafana on <http://localhost:3000> (`admin` /
+`local-development-only` by default).
 
 The OpenCode CLI is installed from a pinned npm tarball and its SHA-512 integrity is verified during
 the build. Only the API image contains it; the worker never calls the LLM. OpenCode's home directory
@@ -98,9 +105,10 @@ OpenCode installation on the host:
 .\run.ps1 -Local -OpenCodeModel "your-free-local-model"
 ```
 
-Host logs are written under `data/run`. The launcher pins `Storage__RootPath` to the absolute
-repository `data/documents` path so the API and worker share uploads. `.\run.ps1 -Stop` stops the host
-processes; add `-StopInfrastructure` to also stop the Compose dependencies.
+Host logs are written under `data/run`. The launcher starts the API, worker and UI on the host, pins
+`Storage__RootPath` to the absolute repository `data/documents` path so the API and worker share
+uploads, and stores Data Protection keys under `data/keys`. `.\run.ps1 -Stop` stops the host processes;
+add `-StopInfrastructure` to also stop the Compose dependencies.
 
 ### Manual Compose
 
@@ -115,6 +123,30 @@ docker compose -f infrastructure/docker-compose.yml up -d
 The API applies EF migrations at startup when `DATABASE_AUTO_MIGRATE=true` (the container default).
 Pass `-SkipMigration` to the launcher, or set `DATABASE_AUTO_MIGRATE=false`, when applying migrations
 separately.
+
+## Web UI
+
+Open <http://localhost:3001> and sign in through Keycloak. The UI is a separate ASP.NET Core Razor
+Pages project (`src/KnowledgeAssistant.Ui`) so it needs no Node toolchain, has no CORS surface, and
+keeps every Keycloak token on the server.
+
+| Page | Purpose |
+| --- | --- |
+| `/` | Landing page when signed out; tenant statistics and shortcuts when signed in. |
+| `/Chat` | Ask questions; answers render with outcome and clickable document sources. |
+| `/Documents` | Browse readable documents, download originals, and (as an administrator) upload files. |
+| `/Admin` | Administrator-only view of every document, ingestion failures, ACL grants, reindex and delete. |
+
+The UI uses the public `knowledge-ui` Keycloak client with authorization-code flow and PKCE. The
+authentication ticket (including access and refresh tokens) is stored server-side through
+`ITicketStore`; the browser only holds an opaque session cookie. `TokenService` refreshes the access
+token with the refresh token when it nears expiry, and a failed refresh clears the session and returns
+the user to sign-in. Document downloads are proxied through the UI, so bearer tokens never reach
+JavaScript.
+
+The demo ticket store is the in-memory distributed cache, which makes the UI single-instance. Use a
+shared distributed cache (for example Redis) and shared Data Protection keys before running multiple
+UI replicas. Host mode persists keys under `data/keys`; Compose uses the `ui-keys` volume.
 
 ## Demo users and tokens
 
@@ -208,6 +240,8 @@ truth. Grant user principals with the Keycloak `sub` UUID, not the username.
   stale or compromised vector payload cannot authorize a passage.
 - Prompts treat retrieved text as untrusted evidence. No document, prompt, answer, token or provider
   credential is logged.
+- The UI authenticates with authorization-code + PKCE, stores tokens server-side, calls the API with
+  the user's bearer token, and never authorizes actions from browser-supplied tenant or user IDs.
 - Uploads are type- and size-limited; storage keys are tenant-scoped and path traversal is rejected.
 - Rate limits are applied per tenant/subject for chat and upload.
 
@@ -215,7 +249,7 @@ See `docs/security.md` for the full threat model and production checklist.
 
 ## Configuration
 
-The main sections are shared by both hosts and bound by `AddKnowledgeInfrastructure`:
+The API and worker share these sections; the UI adds `Ui` and `DataProtection`:
 
 | Section | Purpose |
 | --- | --- |
@@ -231,6 +265,8 @@ The main sections are shared by both hosts and bound by `AddKnowledgeInfrastruct
 | `Worker` | Poll interval, ingestion batch size, outbox batch size/attempts, operational metrics URL. |
 | `Telemetry` | Sampling ratio and optional OTLP endpoint. |
 | `Serilog` | Structured log levels and overrides. |
+| `Ui` | Keycloak authority, optional internal `MetadataAddress`, client id, HTTPS metadata requirement and API base URL. |
+| `DataProtection:KeysPath` | Directory for persisted Data Protection keys (host mode and containers). |
 
 ## Evaluation
 
@@ -251,7 +287,7 @@ dotnet test EnterpriseKnowledgeAssistant.sln -c Release
 
 | Suite | Focus |
 | --- | --- |
-| `KnowledgeAssistant.UnitTests` | ACL evaluation, chunking, prompt versions, evaluation metrics, management service. |
+| `KnowledgeAssistant.UnitTests` | ACL evaluation, chunking, prompt versions, evaluation metrics, management service, UI grant-line parsing. |
 | `KnowledgeAssistant.IntegrationTests` | Upload → claim → ingest → ready, failure/requeue, dedupe, deletion, local storage traversal, PDF/DOCX/TXT/MD extraction, outbox dispatch. |
 | `KnowledgeAssistant.SecurityTests` | End-to-end API tests for tenant isolation, ACL enforcement, revocation, admin-only routes, user-supplied ID bypass attempts, download parity. |
 | `KnowledgeAssistant.EvaluationTests` | 50-case deterministic evaluation and security gate. |
@@ -266,6 +302,9 @@ confidential documents:
 - Use a distributed rate-limit store when running multiple API replicas.
 - Set `Telemetry:SamplingRatio` below 1.0 if traces may include sensitive metadata.
 - Configure backups, PostgreSQL least-privilege roles, Qdrant API keys and network policies.
+- Replace the UI's in-memory ticket store with a shared distributed cache and protect Data Protection
+  keys (Keycloak tokens are stored inside the authentication ticket). Configure a confidential client
+  or mutual TLS if the environment requires it.
 - Run migrations as a controlled deployment step, not automatically in production.
 - Verify the OpenCode command contract and selected model/provider terms.
 - Extend the evaluation corpus with real, sanitized tenant documents and run it in CI or a staging

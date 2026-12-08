@@ -3,8 +3,8 @@
 ## Container stack
 
 `run.ps1` builds the application images and starts the full stack. The API image includes the
-pinned OpenCode CLI; the worker image does not. Both application images run as the non-root `app`
-user with dropped capabilities.
+pinned OpenCode CLI; the worker and UI images do not. All application images run as the non-root
+`app` user with dropped capabilities.
 
 ```powershell
 .\run.ps1
@@ -12,6 +12,7 @@ user with dropped capabilities.
 
 | Service | URL | Notes |
 | --- | --- | --- |
+| UI | `http://localhost:3001` | Keycloak sign-in, documents, admin and chat; container port `8080` |
 | API | `http://localhost:5224` | Swagger at `/swagger` when `ASPNETCORE_ENVIRONMENT=Development` |
 | Worker | `http://localhost:5225` | operational health and `/metrics` only |
 | PostgreSQL | `localhost:5432` | `knowledge` / `knowledge` / `local-development-only` |
@@ -32,10 +33,10 @@ network.
 docker compose -f infrastructure/docker-compose.yml up -d
 ```
 
-The `api` and `worker` services are behind the `app` profile, so this command starts dependencies
-only. Use `.\run.ps1 -Local` or `--profile app` to include the application containers. In host mode,
-Prometheus cannot scrape the container service names; start the application containers or add the
-host targets to `infrastructure/prometheus/prometheus.yml` if local metrics are required.
+The `api`, `worker` and `ui` services are behind the `app` profile, so this command starts
+dependencies only. Use `.\run.ps1 -Local` or `--profile app` to include the application containers.
+In host mode, Prometheus cannot scrape the container service names; start the application containers
+or add the host targets to `infrastructure/prometheus/prometheus.yml` if local metrics are required.
 
 ## Migrations
 
@@ -61,9 +62,14 @@ Or run the hosts directly:
 ```powershell
 dotnet run --project src/KnowledgeAssistant.Api
 dotnet run --project src/KnowledgeAssistant.Worker
+dotnet run --project src/KnowledgeAssistant.Ui
 ```
 
-Both resolve the relative `Storage:RootPath` (`../../data/documents`) against their project
+The UI listens on its configured `ASPNETCORE_URLS` (for example `http://localhost:3001`) and expects
+Keycloak at `Ui:Authority`. `run.ps1 -Local` wires the URL, the API base address and Data Protection
+keys automatically.
+
+All hosts resolve the relative `Storage:RootPath` (`../../data/documents`) against their project
 directory, so they share the repository-level `data/documents` folder. `run.ps1 -Local` launches the
 Release DLLs from `bin/Release`, so it sets `Storage__RootPath` to the absolute repository path
 instead. In containers the hosts share the `documents-data` volume at `/app/data/documents`.
@@ -83,11 +89,17 @@ discovery metadata or signing keys, so Compose sets:
 - `Authentication__MetadataAddress` to `http://keycloak:8080/realms/aegis/.well-known/openid-configuration`.
 - `Authentication__RequireHttpsMetadata=false` for the local HTTP stack.
 
-Change `KEYCLOAK_ISSUER` in `infrastructure/.env` whenever `KEYCLOAK_PORT` changes.
+Keycloak runs with `KC_HOSTNAME` set to the public base URL and
+`KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true`, so discovery advertises the public issuer and authorization
+endpoint while token and JWKS endpoints stay reachable on the Compose network. The UI follows the
+same split through `Ui__Authority` (public issuer) and `Ui__MetadataAddress` (internal discovery).
+
+Change `KEYCLOAK_ISSUER` and `KEYCLOAK_HOSTNAME` in `infrastructure/.env` whenever `KEYCLOAK_PORT`
+changes.
 
 ## Health and readiness
 
-Both hosts expose the same probes:
+The API and worker expose the same probes:
 
 - `GET /health/live` — process liveness.
 - `GET /health/ready` — PostgreSQL, Qdrant, and embeddings on both hosts; the API also probes
@@ -97,6 +109,9 @@ Both hosts expose the same probes:
 The API serves them on `http://localhost:5224`; the worker serves them, plus `/metrics`, on
 `http://localhost:5225` (configurable with `Worker:MetricsUrl`). The worker exposes only these
 operational endpoints, never documents or chat.
+
+The UI exposes `GET /health/live` on `http://localhost:3001` for container health checks; its
+readiness depends on Keycloak and the API being reachable when a user signs in.
 
 Readiness checks have bounded timeouts (PostgreSQL/Qdrant/OpenCode 5s, embeddings 15s) so a slow
 dependency cannot hang a probe indefinitely. Qdrant initialization failure is logged and leaves
@@ -136,6 +151,9 @@ logging. Never log document text, prompts, answers, tokens, or provider credenti
 ## Scaling
 
 - API and worker scale independently; both are stateless except for the shared storage volume.
+- The UI is single-instance with the in-memory ticket store. Scale it only after moving tickets to a
+  shared distributed cache and sharing Data Protection keys, and keep the Keycloak client redirect
+  and post-logout URIs in sync with every UI host name.
 - Ingestion claims rows with `FOR UPDATE SKIP LOCKED`, so multiple worker replicas are safe.
 - Outbox messages are claimed with leases; multiple workers are safe.
 - Use a distributed rate-limit store when running multiple API replicas.

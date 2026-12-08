@@ -1,0 +1,172 @@
+@page
+@model IndexModel
+@{
+    ViewData["Title"] = Model.IsSignedIn ? "Overview" : "Secure document assistant";
+}
+
+@if (!Model.IsSignedIn)
+{
+    <section class="hero">
+        <span class="eyebrow">Tenant-isolated retrieval-augmented generation</span>
+        <h1>Ask your documents.<br />Only see what you may read.</h1>
+        <p class="hero-lead">
+            Aegis Knowledge answers from policies, manuals and project documents. Every passage is
+            filtered by tenant and ACL before the model sees it, and every answer cites its sources.
+        </p>
+        <div class="hero-actions">
+            <a class="btn btn-primary btn-large" asp-page="/SignIn">Sign in with Keycloak</a>
+            <a class="btn btn-quiet btn-large" href="#demo-accounts">Try a demo account</a>
+        </div>
+    </section>
+
+    <section class="grid grid-3">
+        <article class="card">
+            <h2>Ask in natural language</h2>
+            <p>Get grounded answers with document citations instead of scanning folders and PDFs.</p>
+        </article>
+        <article class="card">
+            <h2>Respect document ACLs</h2>
+            <p>User, group and role grants are enforced in Qdrant and rechecked in PostgreSQL.</p>
+        </article>
+        <article class="card">
+            <h2>Operate the corpus</h2>
+            <p>Upload, download, delete, reindex and manage access from the same interface.</p>
+        </article>
+    </section>
+
+    <section class="card" id="demo-accounts">
+        <div class="section-heading">
+            <div>
+                <h2>Demo accounts</h2>
+                <p class="muted">The local Keycloak realm ships with these development-only users.</p>
+            </div>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>User</th>
+                        <th>Password</th>
+                        <th>Role</th>
+                        <th>Group</th>
+                        <th>Notes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>alice</code></td>
+                        <td><code>alice</code></td>
+                        <td>employee</td>
+                        <td>engineering</td>
+                        <td>Tenant A employee</td>
+                    </tr>
+                    <tr>
+                        <td><code>bob</code></td>
+                        <td><code>bob</code></td>
+                        <td>employee</td>
+                        <td>hr</td>
+                        <td>Tenant A employee</td>
+                    </tr>
+                    <tr>
+                        <td><code>admin</code></td>
+                        <td><code>admin</code></td>
+                        <td>administrator</td>
+                        <td>—</td>
+                        <td>Upload, ACL, reindex and delete</td>
+                    </tr>
+                    <tr>
+                        <td><code>tenant-b-alice</code></td>
+                        <td><code>alice</code></td>
+                        <td>employee</td>
+                        <td>engineering</td>
+                        <td>Tenant B isolation check</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+else
+{
+    @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+    {
+        <div class="alert alert-error" role="alert">@Model.ErrorMessage</div>
+    }
+
+    <section class="page-heading">
+        <div>
+            <span class="eyebrow">Signed in</span>
+            <h1>Welcome, @(User.FindFirst("given_name")?.Value ?? User.Identity?.Name).</h1>
+            <p class="muted">
+                Tenant <strong>@User.FindFirst("tenant_id")?.Value</strong> ·
+                roles <strong>@(string.Join(", ", User.FindAll("roles").Select(claim => claim.Value)))</strong>
+                @if (User.FindAll("groups").Any())
+                {
+                    <span>· groups <strong>@(string.Join(", ", User.FindAll("groups").Select(claim => claim.Value)))</strong></span>
+                }
+            </p>
+        </div>
+        <a class="btn btn-primary" asp-page="/Chat">Ask a question</a>
+    </section>
+
+    <section class="stats">
+        <div class="stat">
+            <span class="stat-value">@Model.Documents.Count</span>
+            <span class="stat-label">Readable documents</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value">@Model.ReadyCount</span>
+            <span class="stat-label">Ready for retrieval</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value">@Model.DepartmentCount</span>
+            <span class="stat-label">Departments</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value">@(Model.IsAdministrator ? "Admin" : "Employee")</span>
+            <span class="stat-label">Access level</span>
+        </div>
+    </section>
+
+    <section class="grid grid-3">
+        <a class="card card-link" asp-page="/Chat">
+            <h2>Ask the corpus</h2>
+            <p>Questions are answered only from passages your grants allow.</p>
+            <span class="link-arrow">Open chat →</span>
+        </a>
+        <a class="card card-link" asp-page="/Documents">
+            <h2>Browse documents</h2>
+            <p>See readable documents, download sources and (as an admin) upload new material.</p>
+            <span class="link-arrow">Open documents →</span>
+        </a>
+        @if (Model.IsAdministrator)
+        {
+            <a class="card card-link" asp-page="/Admin">
+                <h2>Admin console</h2>
+                <p>Manage grants, reindex ingestion failures and remove documents.</p>
+                <span class="link-arrow">Open admin →</span>
+            </a>
+        }
+        else
+        {
+            <div class="card card-muted">
+                <h2>Need access?</h2>
+                <p>Ask a tenant administrator to grant your user, group or role access to the document.</p>
+            </div>
+        }
+    </section>
+
+    <section class="card">
+        <div class="section-heading">
+            <div>
+                <h2>Try a question</h2>
+                <p class="muted">These work well after the sample documents are uploaded and granted.</p>
+            </div>
+        </div>
+        <div class="chips">
+            <a class="chip" asp-page="/Chat">What is the vacation policy?</a>
+            <a class="chip" asp-page="/Chat">What is the travel approval process?</a>
+            <a class="chip" asp-page="/Chat">How do I report a security incident?</a>
+        </div>
+    </section>
+}

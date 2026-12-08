@@ -1,0 +1,65 @@
+@page
+@model ChatModel
+@{
+    ViewData["Title"] = "Ask";
+}
+
+<section class="page-heading">
+    <div>
+        <span class="eyebrow">Grounded chat</span>
+        <h1>Ask your documents</h1>
+        <p class="muted">
+            Answers use only passages from documents your tenant and grants allow. When the corpus has
+            no evidence, the assistant says so instead of guessing.
+        </p>
+    </div>
+</section>
+
+<div class="chat-layout">
+    <section class="card chat-card">
+        <div class="chat-log" id="chat-log" aria-live="polite">
+            <div class="message message-assistant">
+                <div class="message-role">Assistant</div>
+                <div class="message-body">
+                    Ask about a policy, procedure or manual you can access. I will cite the documents
+                    used for the answer.
+                </div>
+            </div>
+        </div>
+
+        <form id="chat-form" method="post" asp-page-handler="Ask" class="chat-form">
+            @Html.AntiForgeryToken()
+            <label class="sr-only" asp-for="Question">Question</label>
+            <textarea asp-for="Question" id="question" rows="2" maxlength="2000"
+                      placeholder="e.g. What is the approval process for travel?" required></textarea>
+            <div class="chat-actions">
+                <span class="muted small">Enter sends · Shift+Enter adds a line</span>
+                <button type="submit" class="btn btn-primary" id="ask-button">Ask</button>
+            </div>
+        </form>
+    </section>
+
+    <aside class="chat-side">
+        <div class="card">
+            <h2>Example questions</h2>
+            <div class="stack">
+                <button type="button" class="question-chip" data-question="What is the vacation policy?">What is the vacation policy?</button>
+                <button type="button" class="question-chip" data-question="What is the travel approval process?">What is the travel approval process?</button>
+                <button type="button" class="question-chip" data-question="How do I report a security incident?">How do I report a security incident?</button>
+            </div>
+        </div>
+        <div class="card card-muted">
+            <h2>How it works</h2>
+            <ol class="steps">
+                <li>Keycloak signs you in and issues an access token.</li>
+                <li>The UI calls the API server-side with that token.</li>
+                <li>Qdrant filters by tenant and ACL; PostgreSQL rechecks every candidate.</li>
+                <li>The configured OpenCode model answers from the surviving evidence.</li>
+            </ol>
+        </div>
+    </aside>
+</div>
+
+@section Scripts {
+    <script src="~/js/chat.js" asp-append-version="true"></script>
+}
