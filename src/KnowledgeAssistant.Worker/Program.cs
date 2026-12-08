@@ -20,7 +20,8 @@ builder.WebHost.UseUrls(builder.Configuration["Worker:MetricsUrl"] ?? "http://lo
 
 builder.Services.AddKnowledgeInfrastructure(builder.Configuration);
 builder.Services.AddKnowledgeObservability(builder.Configuration, "KnowledgeAssistant.Worker");
-builder.Services.AddKnowledgeHealthChecks();
+// The worker never calls the LLM; only the API reports OpenCode in readiness.
+builder.Services.AddKnowledgeHealthChecks(includeLlm: false);
 builder.Services.AddHostedService<IngestionWorker>();
 builder.Services.AddHostedService<OutboxWorker>();
 

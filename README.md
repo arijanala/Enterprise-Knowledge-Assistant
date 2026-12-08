@@ -48,62 +48,73 @@ embeddings; OpenCode runs a configurable free/local model.
 
 ## Run locally
 
-Prerequisites: .NET 10 SDK, Docker Compose, and OpenCode with a free/local model.
-
-The PowerShell launcher starts the dependencies, waits for PostgreSQL/Qdrant/embeddings, builds Release, applies EF migrations, and starts the API and worker in the background. Configure OpenCode first, then run:
+Prerequisite: Docker with Compose (Docker Desktop with Linux containers on Windows/macOS) and
+PowerShell. The default launcher builds the application images and runs the whole stack in Compose,
+so the host does not need the .NET SDK or OpenCode.
 
 ```powershell
-.\run.ps1 -OpenCodeModel "your-free-local-model"
+.\run.ps1
 ```
 
-Logs are written under `data/run`. Stop the API and worker with `.\run.ps1 -Stop`; stop them and the Compose services with `.\run.ps1 -Stop -StopInfrastructure`. The launcher requires the `dotnet-ef` global tool (`dotnet tool install --global dotnet-ef --version 10.0.4`) unless you pass `-SkipMigration`.
+This builds an API image that already contains the pinned OpenCode CLI, plus a smaller worker image,
+and starts PostgreSQL, Qdrant, Keycloak (demo realm), embeddings, Prometheus, Grafana, the API and the
+worker. The launcher waits for both application readiness probes before returning.
 
-To run dependencies manually instead:
+Optional settings:
 
-1. Start dependencies:
+```powershell
+# Use a different free/local OpenCode model (the default is opencode/big-pickle).
+.\run.ps1 -OpenCodeModel "your-free-local-model"
 
-   ```powershell
-   docker compose -f infrastructure/docker-compose.yml up -d
-   ```
+# Skip rebuilding the images when only configuration changed.
+.\run.ps1 -SkipBuild
 
-   This starts PostgreSQL, Qdrant, Keycloak (demo realm), embeddings, Prometheus and Grafana.
-   Local credentials are for development only.
+# Stop the stack but keep its volumes (documents, database, OpenCode data).
+.\run.ps1 -Stop
 
-2. Apply the database migration (or set `Database:AutoMigrate=true` for a disposable environment):
+# Stop the stack and delete all of its data volumes.
+.\run.ps1 -Stop -RemoveVolumes
+```
 
-   ```powershell
-   dotnet tool install --global dotnet-ef --version 10.0.4
-   dotnet ef database update --project src/KnowledgeAssistant.Infrastructure `
-     --startup-project src/KnowledgeAssistant.Infrastructure
-   ```
+Copy `infrastructure/.env.example` to `infrastructure/.env` to override ports, passwords or the
+default model. Never commit `infrastructure/.env`. The API is published on
+<http://localhost:5224>, the worker on <http://localhost:5225>, Keycloak on
+<http://localhost:8080>, Prometheus on <http://localhost:9090> and Grafana on
+<http://localhost:3000> (`admin` / `local-development-only` by default).
 
-3. Select a free/local OpenCode model. Set `OpenCode:Model` (and `OpenCode:Executable` if it is not
-   on `PATH`) in `src/KnowledgeAssistant.Api/appsettings.Development.json` or with an environment
-   variable:
+The OpenCode CLI is installed from a pinned npm tarball and its SHA-512 integrity is verified during
+the build. Only the API image contains it; the worker never calls the LLM. OpenCode's home directory
+and the shared `data/documents` tree are named volumes, so uploads are visible to both hosts and
+OpenCode state survives restarts.
 
-   ```powershell
-   $env:OpenCode__Model = "your-free-local-model"
-   ```
+### Host development mode
 
-4. Run the API and worker (two terminals):
+For fast iteration, `-Local` keeps the API and worker on the host and starts only the dependencies in
+Compose. This mode requires the .NET 10 SDK, the EF CLI
+(`dotnet tool install --global dotnet-ef --version 10.0.4` unless you pass `-SkipMigration`), and an
+OpenCode installation on the host:
 
-   ```powershell
-   dotnet run --project src/KnowledgeAssistant.Api
-   dotnet run --project src/KnowledgeAssistant.Worker
-   ```
+```powershell
+.\run.ps1 -Local -OpenCodeModel "your-free-local-model"
+```
 
-   The API listens on `http://localhost:5224` and the worker's operational endpoint on
-   `http://localhost:5225` (`/metrics`, `/health/live`, `/health/ready`). Both hosts resolve the
-   relative `Storage:RootPath` (`../../data/documents`) against their project directory, so they
-   share the repository-level `data/documents` directory. In containers or multi-host deployments,
-   set `Storage__RootPath` to the same absolute path or shared volume in both hosts.
+Host logs are written under `data/run`. The launcher pins `Storage__RootPath` to the absolute
+repository `data/documents` path so the API and worker share uploads. `.\run.ps1 -Stop` stops the host
+processes; add `-StopInfrastructure` to also stop the Compose dependencies.
 
-5. Open the local services:
+### Manual Compose
 
-   - API: <http://localhost:5224>
-   - Keycloak: <http://localhost:8080> (`admin` / `local-development-only`)
-   - Prometheus: <http://localhost:9090>
-   - Grafana: <http://localhost:3000> (`admin` / `local-development-only`)
+```powershell
+# Application images plus dependencies.
+docker compose -f infrastructure/docker-compose.yml --profile app up -d --build
+
+# Dependencies only (for host mode).
+docker compose -f infrastructure/docker-compose.yml up -d
+```
+
+The API applies EF migrations at startup when `DATABASE_AUTO_MIGRATE=true` (the container default).
+Pass `-SkipMigration` to the launcher, or set `DATABASE_AUTO_MIGRATE=false`, when applying migrations
+separately.
 
 ## Demo users and tokens
 
@@ -208,12 +219,12 @@ The main sections are shared by both hosts and bound by `AddKnowledgeInfrastruct
 
 | Section | Purpose |
 | --- | --- |
-| `Authentication` | Keycloak authority and audience (API only). |
+| `Authentication` | Keycloak authority, audience, optional internal `MetadataAddress`/`ValidIssuer`, and `RequireHttpsMetadata` (API only). |
 | `ConnectionStrings:Knowledge` | PostgreSQL connection string. |
 | `Database:AutoMigrate` | Apply migrations at startup (development convenience). |
 | `Ingestion` | File size, chunk size/overlap, embedding concurrency, attempts, lease, allowed extensions. |
 | `Retrieval` | Default/max result count and prompt version. |
-| `OpenCode` | Executable, model, timeout, concurrency, output limit, prompt version. |
+| `OpenCode` | Auto-resolved executable, model, JSON/text format, log level, no-color, working directory, timeout, concurrency, output limit, prompt version. |
 | `Storage:RootPath` | Shared document root (relative to each host's content root or absolute). |
 | `Qdrant` | Base URL, collection name, vector size, optional API key. |
 | `Embedding` | TEI base URL, model id, dimensions, query instruction. |

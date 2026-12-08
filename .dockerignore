@@ -1,0 +1,17 @@
+# Keep the build context to the source projects the images need.
+.git
+.gitignore
+.github
+.vs
+.idea
+**/bin
+**/obj
+**/TestResults
+data
+docs
+tests
+infrastructure
+*.user
+*.suo
+.env
+*.md

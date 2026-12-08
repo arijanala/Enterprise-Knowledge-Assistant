@@ -1,23 +1,41 @@
 # Operations
 
-## Local dependencies
+## Container stack
+
+`run.ps1` builds the application images and starts the full stack. The API image includes the
+pinned OpenCode CLI; the worker image does not. Both application images run as the non-root `app`
+user with dropped capabilities.
+
+```powershell
+.\run.ps1
+```
+
+| Service | URL | Notes |
+| --- | --- | --- |
+| API | `http://localhost:5224` | Swagger at `/swagger` when `ASPNETCORE_ENVIRONMENT=Development` |
+| Worker | `http://localhost:5225` | operational health and `/metrics` only |
+| PostgreSQL | `localhost:5432` | `knowledge` / `knowledge` / `local-development-only` |
+| Qdrant | `http://localhost:6333` | collection `knowledge-chunks` bootstrapped at API startup |
+| Keycloak | `http://localhost:8080` | realm `aegis`; master admin `admin` / `local-development-only` |
+| Embeddings (TEI) | `http://localhost:7997` | `BAAI/bge-small-en-v1.5` |
+| Prometheus | `http://localhost:9090` | scrapes the `api:8080` and `worker:8080` services |
+| Grafana | `http://localhost:3000` | `admin` / `local-development-only` |
+
+All host ports bind to `127.0.0.1`. Copy `infrastructure/.env.example` to `infrastructure/.env` to
+override ports, passwords or the OpenCode model. The Keycloak issuer is configured separately from
+the internal metadata address so tokens issued through the host URL validate inside the Compose
+network.
+
+## Local dependencies (host mode)
 
 ```powershell
 docker compose -f infrastructure/docker-compose.yml up -d
 ```
 
-| Service | URL | Notes |
-| --- | --- | --- |
-| PostgreSQL | `localhost:5432` | `knowledge` / `knowledge` / `local-development-only` |
-| Qdrant | `http://localhost:6333` | collection `knowledge-chunks` bootstrapped at API startup |
-| Keycloak | `http://localhost:8080` | realm `aegis`, `admin` / `local-development-only` |
-| Embeddings (TEI) | `http://localhost:7997` | `BAAI/bge-small-en-v1.5` |
-| Prometheus | `http://localhost:9090` | scrapes `host.docker.internal:5224/metrics` |
-| Grafana | `http://localhost:3000` | `admin` / `local-development-only` |
-
-Prometheus uses `extra_hosts: host.docker.internal:host-gateway` so it can reach the host API on
-Linux as well as Docker Desktop. If the API runs on another port, update
-`infrastructure/prometheus/prometheus.yml`.
+The `api` and `worker` services are behind the `app` profile, so this command starts dependencies
+only. Use `.\run.ps1 -Local` or `--profile app` to include the application containers. In host mode,
+Prometheus cannot scrape the container service names; start the application containers or add the
+host targets to `infrastructure/prometheus/prometheus.yml` if local metrics are required.
 
 ## Migrations
 
@@ -32,23 +50,49 @@ dotnet ef database update --project src/KnowledgeAssistant.Infrastructure `
 
 ## Running the hosts
 
+The default `run.ps1` runs everything in containers. For host development:
+
+```powershell
+.\run.ps1 -Local -OpenCodeModel "your-free-local-model"
+```
+
+Or run the hosts directly:
+
 ```powershell
 dotnet run --project src/KnowledgeAssistant.Api
 dotnet run --project src/KnowledgeAssistant.Worker
 ```
 
 Both resolve the relative `Storage:RootPath` (`../../data/documents`) against their project
-directory, so they share the repository-level `data/documents` folder. In containers or multi-host
-deployments set `Storage__RootPath` to the same absolute path or shared volume in both hosts.
+directory, so they share the repository-level `data/documents` folder. `run.ps1 -Local` launches the
+Release DLLs from `bin/Release`, so it sets `Storage__RootPath` to the absolute repository path
+instead. In containers the hosts share the `documents-data` volume at `/app/data/documents`.
 
-Set `OpenCode__Model` (and optionally `OpenCode__Executable`) to a genuinely free/local model.
+Set `OpenCode__Model` (and optionally `OpenCode__Executable`) to a genuinely free/local model. In the
+API image the executable is `/usr/local/bin/opencode`. When the executable is not set, the client
+resolves `OPENCODE_CLI_PATH`, the Windows npm `@opencode/cli/bin/opencode.exe`, or `opencode` on
+`PATH`.
+
+### Keycloak metadata and issuer in containers
+
+Clients obtain tokens from the public Keycloak URL, so the token issuer is
+`http://localhost:8080/realms/aegis` by default. The API container cannot use that URL to fetch
+discovery metadata or signing keys, so Compose sets:
+
+- `Authentication__Authority` and `Authentication__ValidIssuer` to the public issuer.
+- `Authentication__MetadataAddress` to `http://keycloak:8080/realms/aegis/.well-known/openid-configuration`.
+- `Authentication__RequireHttpsMetadata=false` for the local HTTP stack.
+
+Change `KEYCLOAK_ISSUER` in `infrastructure/.env` whenever `KEYCLOAK_PORT` changes.
 
 ## Health and readiness
 
 Both hosts expose the same probes:
 
 - `GET /health/live` — process liveness.
-- `GET /health/ready` — PostgreSQL, Qdrant, embedding service, and OpenCode executable/model.
+- `GET /health/ready` — PostgreSQL, Qdrant, and embeddings on both hosts; the API also probes
+  OpenCode by running `--version` and requires a configured model. The worker never calls the LLM,
+  so it does not depend on OpenCode.
 
 The API serves them on `http://localhost:5224`; the worker serves them, plus `/metrics`, on
 `http://localhost:5225` (configurable with `Worker:MetricsUrl`). The worker exposes only these
@@ -60,9 +104,10 @@ readiness unhealthy until Qdrant is reachable.
 
 ## Metrics and dashboards
 
-`GET /metrics` exposes OpenTelemetry metrics in Prometheus format on both hosts (API `5224`, worker
-`5225`). Prometheus scrapes both as `knowledge-api` and `knowledge-worker`. Grafana provisioning
-lives in `infrastructure/grafana/provisioning` and the dashboard in
+`GET /metrics` exposes OpenTelemetry metrics in Prometheus format on both hosts (host ports API
+`5224`, worker `5225`; container port `8080`). In the container stack Prometheus scrapes
+`api:8080` and `worker:8080` as `knowledge-api` and `knowledge-worker`. Grafana provisioning lives in
+`infrastructure/grafana/provisioning` and the dashboard in
 `infrastructure/grafana/dashboards/aegis-knowledge.json`.
 
 The dashboard covers RAG requests by outcome, end-to-end latency p95, ACL recheck rejections,

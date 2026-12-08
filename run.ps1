@@ -2,8 +2,10 @@
 param(
     [string]$OpenCodeModel,
     [string]$OpenCodeExecutable,
+    [switch]$Local,
     [switch]$Stop,
     [switch]$StopInfrastructure,
+    [switch]$RemoveVolumes,
     [switch]$SkipInfrastructure,
     [switch]$SkipBuild,
     [switch]$SkipMigration,
@@ -17,16 +19,92 @@ $ProjectRoot = $PSScriptRoot
 $RunDirectory = Join-Path $ProjectRoot 'data/run'
 $ProcessFile = Join-Path $RunDirectory 'processes.json'
 $ComposeFile = Join-Path $ProjectRoot 'infrastructure/docker-compose.yml'
-$ApiUrl = 'http://localhost:5224'
-$WorkerUrl = 'http://localhost:5225'
+$DocumentRoot = Join-Path $ProjectRoot 'data/documents'
 
 function Assert-NativeSuccess([string]$Operation) {
     if ($LASTEXITCODE -ne 0) { throw "$Operation failed with exit code $LASTEXITCODE." }
 }
 
+# Native tools write progress to stderr. Windows PowerShell turns that into an ErrorRecord,
+# which $ErrorActionPreference='Stop' would treat as fatal even when the tool succeeded.
+function Invoke-Compose([string]$Operation, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & docker compose -f $ComposeFile @Arguments 2>&1 | ForEach-Object { Write-Host $_ }
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    Assert-NativeSuccess $Operation
+}
+
+function Test-Compose([string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & docker compose -f $ComposeFile @Arguments *> $null
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    return $LASTEXITCODE -eq 0
+}
+
+function Test-DockerEngine {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return $false }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & docker info *> $null } finally { $ErrorActionPreference = $previous }
+    return $LASTEXITCODE -eq 0
+}
+
+function Test-ComposeStackRunning {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $services = & docker compose -f $ComposeFile --profile app ps --services 2>$null
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    return $LASTEXITCODE -eq 0 -and ($services -contains 'api')
+}
+
+function Get-EnvFileSetting([string]$Name, [string]$Default) {
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
+
+    $envFile = Join-Path $ProjectRoot 'infrastructure/.env'
+    if (Test-Path -LiteralPath $envFile) {
+        foreach ($line in Get-Content -LiteralPath $envFile) {
+            $trimmed = $line.Trim()
+            if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) { continue }
+            $parts = $trimmed.Split('=', 2)
+            if ($parts.Count -eq 2 -and $parts[0].Trim() -eq $Name) {
+                $candidate = $parts[1].Trim().Trim('"').Trim("'")
+                if ($candidate.Length -gt 0) { return $candidate }
+            }
+        }
+    }
+    return $Default
+}
+
 function Read-JsonConfig([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     return Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+}
+
+function Get-ConfiguredOpenCodeModel {
+    $settings = Read-JsonConfig (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Api/appsettings.json')
+    $development = Read-JsonConfig (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Api/appsettings.Development.json')
+    if ($development -and $development.PSObject.Properties['OpenCode'] -and -not [string]::IsNullOrWhiteSpace($development.OpenCode.Model)) {
+        return $development.OpenCode.Model
+    }
+    if ($settings -and $settings.PSObject.Properties['OpenCode'] -and -not [string]::IsNullOrWhiteSpace($settings.OpenCode.Model)) {
+        return $settings.OpenCode.Model
+    }
+    return $null
 }
 
 function Get-OpenCodeSettings {
@@ -36,8 +114,7 @@ function Get-OpenCodeSettings {
     $developmentOpenCode = if ($development -and $development.PSObject.Properties['OpenCode']) { $development.OpenCode } else { $null }
     $model = $OpenCodeModel
     if ([string]::IsNullOrWhiteSpace($model)) { $model = $env:OpenCode__Model }
-    if ([string]::IsNullOrWhiteSpace($model) -and $developmentOpenCode) { $model = $developmentOpenCode.Model }
-    if ([string]::IsNullOrWhiteSpace($model) -and $settingsOpenCode) { $model = $settingsOpenCode.Model }
+    if ([string]::IsNullOrWhiteSpace($model)) { $model = Get-ConfiguredOpenCodeModel }
     if ([string]::IsNullOrWhiteSpace($model)) {
         throw 'Set OpenCode:Model in appsettings or pass -OpenCodeModel. Choose a local/free model/provider to avoid API charges.'
     }
@@ -72,8 +149,8 @@ function Get-OpenCodeSettings {
 
 function Stop-ManagedProcesses {
     if (-not (Test-Path -LiteralPath $ProcessFile)) { return }
-    $entries = @(Get-Content -Raw -LiteralPath $ProcessFile | ConvertFrom-Json)
-    foreach ($entry in $entries) {
+    $entries = Get-Content -Raw -LiteralPath $ProcessFile | ConvertFrom-Json
+    foreach ($entry in @($entries)) {
         $targetDll = [IO.Path]::GetFullPath([string]$entry.DllPath)
         $processId = [int]$entry.ProcessId
         $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction SilentlyContinue
@@ -131,111 +208,200 @@ function Start-ManagedProcess([string]$Name, [string]$DllPath, [string]$WorkingD
     }
 }
 
+$ApiPort = [int](Get-EnvFileSetting 'API_PORT' '5224')
+$WorkerPort = [int](Get-EnvFileSetting 'WORKER_PORT' '5225')
+$KeycloakPort = [int](Get-EnvFileSetting 'KEYCLOAK_PORT' '8080')
+$ApiUrl = "http://localhost:$ApiPort"
+$WorkerUrl = "http://localhost:$WorkerPort"
+
+if ($RemoveVolumes -and -not $Stop) {
+    throw '-RemoveVolumes only applies together with -Stop.'
+}
+
 if ($Stop) {
     Stop-ManagedProcesses
-    if ($StopInfrastructure) {
-        & docker compose -f $ComposeFile down
-        Assert-NativeSuccess 'Stopping Docker Compose infrastructure'
+    if (-not (Test-DockerEngine)) {
+        if (-not $Local) { Write-Host 'Docker engine is not available; no containers were stopped.' }
+        return
+    }
+
+    if ($RemoveVolumes) {
+        Invoke-Compose 'Removing the Compose stack and its data volumes' @('--profile', 'app', 'down', '--volumes')
+    }
+    elseif ($Local -and -not $StopInfrastructure) {
+        # Local mode owns only the host API/worker; leave dependencies running by default.
+        Write-Host 'Stopped API and worker. Docker dependencies are still running.'
+    }
+    else {
+        Invoke-Compose 'Stopping the Compose stack' @('--profile', 'app', 'down')
     }
     return
 }
 
-if (Test-Path -LiteralPath $ProcessFile) {
-    throw 'A managed API/worker launch is already recorded. Run .\run.ps1 -Stop first.'
-}
-
-if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 10 SDK is required.' }
-if (-not $SkipInfrastructure) {
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker Compose is required. Install Docker Desktop and start its Linux container engine.' }
-    & docker info *> $null
-    Assert-NativeSuccess 'Checking Docker engine'
-    # Compose pulls missing images and starts every dependency, including this project's Qdrant.
-    & docker compose -f $ComposeFile up -d
-    Assert-NativeSuccess 'Starting infrastructure'
-
-    $databaseReady = $false
-    $deadline = [DateTime]::UtcNow.AddSeconds($ReadyTimeoutSeconds)
-    while (-not $databaseReady -and [DateTime]::UtcNow -lt $deadline) {
-        & docker compose -f $ComposeFile exec -T postgres pg_isready -U knowledge -d knowledge *> $null
-        $databaseReady = $LASTEXITCODE -eq 0
-        if (-not $databaseReady) { Start-Sleep -Seconds 2 }
+if ($Local) {
+    if (Test-Path -LiteralPath $ProcessFile) {
+        throw 'A managed API/worker launch is already recorded. Run .\run.ps1 -Stop first.'
     }
-    if (-not $databaseReady) { throw 'PostgreSQL did not become ready. Check `docker compose logs postgres`.' }
-    Wait-Http 'http://localhost:6333/readyz' 'Qdrant' $ReadyTimeoutSeconds
-    Wait-Http 'http://localhost:7997/health' 'BGE embedding service' $ReadyTimeoutSeconds
-}
 
-$modelSettings = Get-OpenCodeSettings
-if (-not $SkipBuild) {
-    & dotnet build (Join-Path $ProjectRoot 'EnterpriseKnowledgeAssistant.sln') --configuration Release
-    Assert-NativeSuccess 'Building EnterpriseKnowledgeAssistant'
-}
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw '.NET 10 SDK is required.' }
+    if (-not $SkipInfrastructure) {
+        if (-not (Test-DockerEngine)) { throw 'Docker Compose is required. Install Docker Desktop and start its Linux container engine.' }
+        # api/worker are behind the "app" profile, so this starts dependencies only.
+        Invoke-Compose 'Starting infrastructure' @('up', '-d')
 
-if (-not $SkipMigration) {
-    & dotnet ef --version *> $null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'The EF CLI is missing. Install it with: dotnet tool install --global dotnet-ef --version 10.0.4'
+        $databaseReady = $false
+        $deadline = [DateTime]::UtcNow.AddSeconds($ReadyTimeoutSeconds)
+        while (-not $databaseReady -and [DateTime]::UtcNow -lt $deadline) {
+            $databaseReady = Test-Compose @('exec', '-T', 'postgres', 'pg_isready', '-U', 'knowledge', '-d', 'knowledge')
+            if (-not $databaseReady) { Start-Sleep -Seconds 2 }
+        }
+        if (-not $databaseReady) { throw 'PostgreSQL did not become ready. Check `docker compose logs postgres`.' }
+        Wait-Http 'http://localhost:6333/readyz' 'Qdrant' $ReadyTimeoutSeconds
+        Wait-Http 'http://localhost:7997/health' 'BGE embedding service' $ReadyTimeoutSeconds
     }
-    & dotnet ef database update --project (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Infrastructure') `
-        --startup-project (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Infrastructure')
-    Assert-NativeSuccess 'Applying database migrations'
+
+    $modelSettings = Get-OpenCodeSettings
+    if (-not $SkipBuild) {
+        & dotnet build (Join-Path $ProjectRoot 'EnterpriseKnowledgeAssistant.sln') --configuration Release
+        Assert-NativeSuccess 'Building EnterpriseKnowledgeAssistant'
+    }
+
+    if (-not $SkipMigration) {
+        & dotnet ef --version *> $null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'The EF CLI is missing. Install it with: dotnet tool install --global dotnet-ef --version 10.0.4'
+        }
+        & dotnet ef database update --project (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Infrastructure') `
+            --startup-project (Join-Path $ProjectRoot 'src/KnowledgeAssistant.Infrastructure')
+        Assert-NativeSuccess 'Applying database migrations'
+    }
+
+    New-Item -ItemType Directory -Force -Path $RunDirectory | Out-Null
+    $apiDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Api/bin/Release/net10.0/KnowledgeAssistant.Api.dll'
+    $workerDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Worker/bin/Release/net10.0/KnowledgeAssistant.Worker.dll'
+    if (-not (Test-Path -LiteralPath $apiDll) -or -not (Test-Path -LiteralPath $workerDll)) {
+        throw 'Release assemblies are missing. Run without -SkipBuild.'
+    }
+    foreach ($port in @($ApiPort, $WorkerPort)) {
+        if (Test-TcpPortOpen $port) { throw "Port $port is already in use. Stop the existing service before launching this workspace." }
+    }
+
+    $oldModel = $env:OpenCode__Model
+    $oldExecutable = $env:OpenCode__Executable
+    $oldStorageRoot = $env:Storage__RootPath
+    $oldApiUrls = $env:ASPNETCORE_URLS
+    $oldWorkerUrl = $env:Worker__MetricsUrl
+    $oldAspNetEnvironment = $env:ASPNETCORE_ENVIRONMENT
+    $oldDotNetEnvironment = $env:DOTNET_ENVIRONMENT
+    $oldAutoMigrate = $env:Database__AutoMigrate
+    $started = @()
+    try {
+        $env:OpenCode__Model = $modelSettings.Model
+        $env:OpenCode__Executable = $modelSettings.Executable
+        # The hosts run from bin/Release, so a relative Storage:RootPath would resolve under
+        # each host's bin directory. Use one absolute root so the API and worker share files.
+        New-Item -ItemType Directory -Force -Path $DocumentRoot | Out-Null
+        $env:Storage__RootPath = $DocumentRoot
+        $env:ASPNETCORE_ENVIRONMENT = 'Development'
+        $env:DOTNET_ENVIRONMENT = 'Development'
+        $env:Database__AutoMigrate = 'false'
+        $env:ASPNETCORE_URLS = $ApiUrl
+        $env:Worker__MetricsUrl = $WorkerUrl
+        $started += Start-ManagedProcess 'API' $apiDll (Split-Path -Parent $apiDll)
+        Remove-Item Env:ASPNETCORE_URLS -ErrorAction SilentlyContinue
+        $started += Start-ManagedProcess 'Worker' $workerDll (Split-Path -Parent $workerDll)
+    }
+    catch {
+        foreach ($entry in $started) { Stop-Process -Id $entry.ProcessId -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+    finally {
+        if ($null -eq $oldModel) { Remove-Item Env:OpenCode__Model -ErrorAction SilentlyContinue } else { $env:OpenCode__Model = $oldModel }
+        if ($null -eq $oldExecutable) { Remove-Item Env:OpenCode__Executable -ErrorAction SilentlyContinue } else { $env:OpenCode__Executable = $oldExecutable }
+        if ($null -eq $oldStorageRoot) { Remove-Item Env:Storage__RootPath -ErrorAction SilentlyContinue } else { $env:Storage__RootPath = $oldStorageRoot }
+        if ($null -eq $oldApiUrls) { Remove-Item Env:ASPNETCORE_URLS -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_URLS = $oldApiUrls }
+        if ($null -eq $oldWorkerUrl) { Remove-Item Env:Worker__MetricsUrl -ErrorAction SilentlyContinue } else { $env:Worker__MetricsUrl = $oldWorkerUrl }
+        if ($null -eq $oldAspNetEnvironment) { Remove-Item Env:ASPNETCORE_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_ENVIRONMENT = $oldAspNetEnvironment }
+        if ($null -eq $oldDotNetEnvironment) { Remove-Item Env:DOTNET_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:DOTNET_ENVIRONMENT = $oldDotNetEnvironment }
+        if ($null -eq $oldAutoMigrate) { Remove-Item Env:Database__AutoMigrate -ErrorAction SilentlyContinue } else { $env:Database__AutoMigrate = $oldAutoMigrate }
+    }
+
+    $started | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ProcessFile -Encoding UTF8
+    try {
+        Wait-Http "$ApiUrl/health/ready" 'API' $ReadyTimeoutSeconds $started[0].ProcessId $started[0].StderrPath
+        Wait-Http "$WorkerUrl/health/ready" 'Worker' $ReadyTimeoutSeconds $started[1].ProcessId $started[1].StderrPath
+    }
+    catch {
+        Stop-ManagedProcesses
+        throw
+    }
+
+    Write-Host ''
+    Write-Host 'Aegis Knowledge is ready (host mode).' -ForegroundColor Green
+    Write-Host "API:    $ApiUrl"
+    Write-Host "Worker: $WorkerUrl"
+    Write-Host "Logs:   $RunDirectory"
+    Write-Host 'Stop API and worker with: .\run.ps1 -Stop'
+    Write-Host 'Stop them and Docker dependencies with: .\run.ps1 -Stop -StopInfrastructure'
+    return
 }
 
-New-Item -ItemType Directory -Force -Path $RunDirectory | Out-Null
-$apiDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Api/bin/Release/net10.0/KnowledgeAssistant.Api.dll'
-$workerDll = Join-Path $ProjectRoot 'src/KnowledgeAssistant.Worker/bin/Release/net10.0/KnowledgeAssistant.Worker.dll'
-if (-not (Test-Path -LiteralPath $apiDll) -or -not (Test-Path -LiteralPath $workerDll)) {
-    throw 'Release assemblies are missing. Run without -SkipBuild.'
+# ---------- default: build and run the whole stack in containers ----------
+if ($SkipInfrastructure) {
+    throw '-SkipInfrastructure only applies to -Local. Containers always start their dependencies.'
 }
-foreach ($port in @(5224, 5225)) {
-    if (Test-TcpPortOpen $port) { throw "Port $port is already in use. Stop the existing service before launching this workspace." }
+if (-not (Test-DockerEngine)) {
+    throw 'Docker is not running. Install Docker Desktop and start its Linux container engine, then retry.'
 }
 
-$oldModel = $env:OpenCode__Model
-$oldExecutable = $env:OpenCode__Executable
-$oldApiUrls = $env:ASPNETCORE_URLS
-$oldAspNetEnvironment = $env:ASPNETCORE_ENVIRONMENT
-$oldDotNetEnvironment = $env:DOTNET_ENVIRONMENT
-$oldAutoMigrate = $env:Database__AutoMigrate
-$started = @()
+$stackRunning = Test-ComposeStackRunning
+if (-not $stackRunning) {
+    foreach ($port in @($ApiPort, $WorkerPort)) {
+        if (Test-TcpPortOpen $port) {
+            throw "Port $port is already in use. Stop the host-mode API/worker with '.\run.ps1 -Stop' and retry."
+        }
+    }
+}
+
+$oldModel = $env:OPENCODE_MODEL
+$oldModelArg = $env:OpenCode__Model
+$oldAutoMigrate = $env:DATABASE_AUTO_MIGRATE
 try {
-    $env:OpenCode__Model = $modelSettings.Model
-    $env:OpenCode__Executable = $modelSettings.Executable
-    $env:ASPNETCORE_ENVIRONMENT = 'Development'
-    $env:DOTNET_ENVIRONMENT = 'Development'
-    $env:Database__AutoMigrate = 'false'
-    $env:ASPNETCORE_URLS = $ApiUrl
-    $started += Start-ManagedProcess 'API' $apiDll (Split-Path -Parent $apiDll)
-    Remove-Item Env:ASPNETCORE_URLS -ErrorAction SilentlyContinue
-    $started += Start-ManagedProcess 'Worker' $workerDll (Split-Path -Parent $workerDll)
-}
-catch {
-    foreach ($entry in $started) { Stop-Process -Id $entry.ProcessId -Force -ErrorAction SilentlyContinue }
-    throw
+    if (-not [string]::IsNullOrWhiteSpace($OpenCodeModel)) {
+        $env:OPENCODE_MODEL = $OpenCodeModel
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($oldModelArg)) {
+        # Accept the host-mode variable as a fallback so both modes name the model the same way.
+        $env:OPENCODE_MODEL = $oldModelArg
+    }
+    elseif ([string]::IsNullOrWhiteSpace($oldModel)) {
+        $configuredModel = Get-ConfiguredOpenCodeModel
+        if (-not [string]::IsNullOrWhiteSpace($configuredModel)) {
+            $env:OPENCODE_MODEL = $configuredModel
+        }
+    }
+    # Compose defaults to applying migrations; only override when the user explicitly skips them.
+    if ($SkipMigration) { $env:DATABASE_AUTO_MIGRATE = 'false' }
+
+    if (-not $SkipBuild) {
+        Invoke-Compose 'Building application images' @('--profile', 'app', 'build')
+    }
+    Invoke-Compose 'Starting the Compose stack' @('--profile', 'app', 'up', '-d', '--remove-orphans')
 }
 finally {
-    if ($null -eq $oldModel) { Remove-Item Env:OpenCode__Model -ErrorAction SilentlyContinue } else { $env:OpenCode__Model = $oldModel }
-    if ($null -eq $oldExecutable) { Remove-Item Env:OpenCode__Executable -ErrorAction SilentlyContinue } else { $env:OpenCode__Executable = $oldExecutable }
-    if ($null -eq $oldApiUrls) { Remove-Item Env:ASPNETCORE_URLS -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_URLS = $oldApiUrls }
-    if ($null -eq $oldAspNetEnvironment) { Remove-Item Env:ASPNETCORE_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:ASPNETCORE_ENVIRONMENT = $oldAspNetEnvironment }
-    if ($null -eq $oldDotNetEnvironment) { Remove-Item Env:DOTNET_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:DOTNET_ENVIRONMENT = $oldDotNetEnvironment }
-    if ($null -eq $oldAutoMigrate) { Remove-Item Env:Database__AutoMigrate -ErrorAction SilentlyContinue } else { $env:Database__AutoMigrate = $oldAutoMigrate }
+    if ($null -eq $oldModel) { Remove-Item Env:OPENCODE_MODEL -ErrorAction SilentlyContinue } else { $env:OPENCODE_MODEL = $oldModel }
+    if ($null -eq $oldAutoMigrate) { Remove-Item Env:DATABASE_AUTO_MIGRATE -ErrorAction SilentlyContinue } else { $env:DATABASE_AUTO_MIGRATE = $oldAutoMigrate }
 }
 
-$started | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ProcessFile -Encoding UTF8
-try {
-    Wait-Http "$ApiUrl/health/ready" 'API' $ReadyTimeoutSeconds $started[0].ProcessId $started[0].StderrPath
-    Wait-Http "$WorkerUrl/health/ready" 'Worker' $ReadyTimeoutSeconds $started[1].ProcessId $started[1].StderrPath
-}
-catch {
-    Stop-ManagedProcesses
-    throw
-}
+Wait-Http "$ApiUrl/health/ready" 'API container' $ReadyTimeoutSeconds
+Wait-Http "$WorkerUrl/health/ready" 'Worker container' $ReadyTimeoutSeconds
 
 Write-Host ''
-Write-Host 'Aegis Knowledge is ready.' -ForegroundColor Green
-Write-Host "API:    $ApiUrl"
-Write-Host "Worker: $WorkerUrl"
-Write-Host "Logs:   $RunDirectory"
-Write-Host 'Stop API and worker with: .\run.ps1 -Stop'
-Write-Host 'Stop them and Docker dependencies with: .\run.ps1 -Stop -StopInfrastructure'
+Write-Host 'Aegis Knowledge is ready (containers).' -ForegroundColor Green
+Write-Host "API:        $ApiUrl"
+Write-Host "Worker:     $WorkerUrl"
+Write-Host "Keycloak:   http://localhost:$KeycloakPort"
+Write-Host 'Prometheus: http://localhost:9090'
+Write-Host 'Grafana:    http://localhost:3000'
+Write-Host 'Stop the stack with: .\run.ps1 -Stop'
+Write-Host 'Stop and delete its data volumes with: .\run.ps1 -Stop -RemoveVolumes'

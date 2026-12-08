@@ -45,16 +45,26 @@ builder.Services.Configure<FormOptions>(options =>
 });
 
 var issuer = builder.Configuration["Authentication:Authority"] ?? "http://localhost:8080/realms/aegis";
+// Containers reach Keycloak over the Compose network while clients use a public URL.
+// MetadataAddress keeps key discovery working internally; ValidIssuer accepts the public
+// issuer that appears in tokens. Both default to Authority for host-only deployments.
+var metadataAddress = builder.Configuration["Authentication:MetadataAddress"];
+var validIssuer = builder.Configuration["Authentication:ValidIssuer"] ?? issuer;
+var requireHttpsMetadata = builder.Configuration.GetValue<bool?>("Authentication:RequireHttpsMetadata")
+    ?? !builder.Environment.IsDevelopment();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
     options.Authority = issuer;
+    options.MetadataAddress = string.IsNullOrWhiteSpace(metadataAddress)
+        ? issuer.TrimEnd('/') + "/.well-known/openid-configuration"
+        : metadataAddress;
     options.Audience = builder.Configuration["Authentication:Audience"] ?? "knowledge-api";
-    options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+    options.RequireHttpsMetadata = requireHttpsMetadata;
     options.MapInboundClaims = false;
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuer = true,
-        ValidIssuer = issuer,
+        ValidIssuer = validIssuer,
         ValidateAudience = true,
         ValidateLifetime = true,
         ClockSkew = TimeSpan.FromSeconds(30),

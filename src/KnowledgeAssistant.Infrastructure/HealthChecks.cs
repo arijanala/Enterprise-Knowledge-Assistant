@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using KnowledgeAssistant.Application;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -79,37 +81,72 @@ public sealed class EmbeddingHealthCheck(IEmbeddingClient embeddings) : IHealthC
 
 public sealed class OpenCodeHealthCheck(IOptions<OpenCodeOptions> options) : IHealthCheck
 {
-    public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+    public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var value = options.Value;
         if (string.IsNullOrWhiteSpace(value.Model))
-            return Task.FromResult(HealthCheckResult.Unhealthy("OpenCode model is not configured."));
-        if (string.IsNullOrWhiteSpace(value.Executable))
-            return Task.FromResult(HealthCheckResult.Unhealthy("OpenCode executable is not configured."));
-        if (Path.IsPathRooted(value.Executable))
-            return Task.FromResult(File.Exists(value.Executable)
-                ? HealthCheckResult.Healthy("OpenCode executable is present.")
-                : HealthCheckResult.Unhealthy("OpenCode executable was not found."));
+            return HealthCheckResult.Unhealthy("OpenCode model is not configured.");
 
-        var found = FindOnPath(value.Executable);
-        return Task.FromResult(found is not null
-            ? HealthCheckResult.Healthy("OpenCode executable is on PATH.")
-            : HealthCheckResult.Unhealthy("OpenCode executable was not found on PATH."));
+        var executable = OpenCodeCliClient.ResolveExecutable(value.Executable);
+        try
+        {
+            var startInfo = new ProcessStartInfo(executable)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            startInfo.ArgumentList.Add("--version");
+
+            using var process = Process.Start(startInfo);
+            if (process is null)
+                return HealthCheckResult.Unhealthy("OpenCode CLI did not start.");
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+
+            // Drain both pipes while the process runs; reading only after exit can deadlock.
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                await ObserveAsync(stdout);
+                await ObserveAsync(stderr);
+                return HealthCheckResult.Unhealthy("OpenCode CLI --version timed out.");
+            }
+
+            var output = await stdout;
+            var error = await stderr;
+            var detail = (string.IsNullOrWhiteSpace(output) ? error : output)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Trim();
+            if (detail.Length > 200) detail = detail[..200];
+
+            return process.ExitCode == 0
+                ? HealthCheckResult.Healthy(string.IsNullOrWhiteSpace(detail)
+                    ? "OpenCode CLI is reachable."
+                    : $"OpenCode CLI is reachable ({detail}).")
+                : HealthCheckResult.Unhealthy($"OpenCode CLI --version exited with code {process.ExitCode}.");
+        }
+        catch (Exception ex)
+        {
+            return HealthCheckResult.Unhealthy("OpenCode CLI could not be started.", ex);
+        }
     }
 
-    private static string? FindOnPath(string executable)
+    private static async Task ObserveAsync(Task<string> task)
     {
-        var candidates = OperatingSystem.IsWindows()
-            ? new[] { executable, executable + ".exe", executable + ".cmd", executable + ".bat" }
-            : new[] { executable };
-        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            foreach (var candidate in candidates)
-            {
-                var path = Path.Combine(directory, candidate);
-                if (File.Exists(path)) return path;
-            }
-        }
-        return null;
+        try { await task; }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
     }
 }

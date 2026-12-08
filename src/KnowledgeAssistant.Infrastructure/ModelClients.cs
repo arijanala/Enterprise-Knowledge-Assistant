@@ -175,6 +175,7 @@ public sealed class OpenCodeCliClient(
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardInputEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
@@ -215,7 +216,7 @@ public sealed class OpenCodeCliClient(
         return (sb.ToString(), total > maxChars);
     }
 
-    private static string ParseOpenCodeJsonOutput(string stdout)
+    internal static string ParseOpenCodeJsonOutput(string stdout)
     {
         var text = new StringBuilder();
         foreach (var rawLine in stdout.Split('\n'))
@@ -231,7 +232,7 @@ public sealed class OpenCodeCliClient(
                     !part.TryGetProperty("type", out var partType) || partType.GetString() != "text" ||
                     !part.TryGetProperty("text", out var value) || value.ValueKind != JsonValueKind.String)
                     continue;
-                if (text.Length > 0) text.AppendLine();
+                if (text.Length > 0) text.Append('\n');
                 text.Append(value.GetString());
             }
             catch (JsonException)
@@ -242,7 +243,7 @@ public sealed class OpenCodeCliClient(
         return text.ToString().Trim();
     }
 
-    private static (int StatusCode, string Message)? DetectProviderFailure(string stderr)
+    internal static (int StatusCode, string Message)? DetectProviderFailure(string stderr)
     {
         if (Regex.IsMatch(stderr, "free usage limit reached|rate.?limit|usage limit|\\b429\\b", RegexOptions.IgnoreCase))
             return (429, "OpenCode provider rate limit reached. Try again later.");
@@ -253,7 +254,7 @@ public sealed class OpenCodeCliClient(
         return null;
     }
 
-    private static string ResolveExecutable(string configured)
+    internal static string ResolveExecutable(string configured)
     {
         var environmentPath = Environment.GetEnvironmentVariable("OPENCODE_CLI_PATH");
         var isDefaultName = string.IsNullOrWhiteSpace(configured) || configured.Equals("opencode", StringComparison.OrdinalIgnoreCase) || configured.Equals("opencode.exe", StringComparison.OrdinalIgnoreCase);
