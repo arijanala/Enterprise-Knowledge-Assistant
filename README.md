@@ -31,7 +31,8 @@ free/local model.
 - **Health and resilience** — liveness/readiness checks for PostgreSQL, Qdrant, embeddings and
   OpenCode; standard HTTP resilience handlers for embedding and Qdrant calls; safe Problem Details;
   request rate limits and upload limits.
-- **Evaluation and tests** — a deterministic evaluation harness with a 50-case synthetic dataset,
+- **Retrieval quality** — ACL-filtered hybrid vector/full-text search, reciprocal-rank fusion,
+  a bounded BM25 reranker and a deterministic evaluation harness with a 50-case synthetic dataset,
   unit tests, integration tests, and security tests that exercise the real API through
   `WebApplicationFactory`.
 - **Web UI** — a server-rendered Razor Pages application with Keycloak sign-in, document browsing and
@@ -257,7 +258,7 @@ The API and worker share these sections; the UI adds `Ui` and `DataProtection`:
 | `ConnectionStrings:Knowledge` | PostgreSQL connection string. |
 | `Database:AutoMigrate` | Apply migrations at startup (development convenience). |
 | `Ingestion` | File size, chunk size/overlap, embedding concurrency, attempts, lease, allowed extensions. |
-| `Retrieval` | Default/max result count and prompt version. |
+| `Retrieval` | Default/max result count, hybrid search, BM25 reranking, candidate bounds, RRF/rerank weights and prompt version. |
 | `OpenCode` | Auto-resolved executable, model, JSON/text format, log level, no-color, working directory, timeout, concurrency, output limit, prompt version. |
 | `Storage:RootPath` | Shared document root (relative to each host's content root or absolute). |
 | `Qdrant` | Base URL, collection name, vector size, optional API key. |
@@ -271,8 +272,8 @@ The API and worker share these sections; the UI adds `Ui` and `DataProtection`:
 ## Evaluation
 
 The evaluation harness lives in `src/KnowledgeAssistant.Application/Evaluation.cs`. It computes
-retrieval precision, context recall, faithfulness, answer relevance, abstention accuracy and security
-violations, and fails when configured thresholds are not met.
+candidate recall, final-context precision/recall, MRR, nDCG, faithfulness, answer relevance,
+abstention accuracy and security violations, and fails when configured thresholds are not met.
 
 `tests/KnowledgeAssistant.EvaluationTests` runs a deterministic 50-case dataset (37 answerable,
 8 forbidden/ACL probes, 5 unanswerable) against a synthetic corpus. The pipeline deliberately returns

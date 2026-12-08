@@ -15,8 +15,12 @@ public static class ServiceCollectionExtensions
                 "Ingestion chunk and file limits are invalid.")
             .ValidateOnStart();
         services.AddOptions<RetrievalOptions>().Bind(configuration.GetSection(RetrievalOptions.SectionName))
-            .Validate(o => o.DefaultLimit > 0 && o.MaxLimit >= o.DefaultLimit && RagPromptBuilder.KnownVersions.Contains(o.PromptVersion),
-                "Retrieval limits or prompt version are invalid.")
+            .Validate(o => o.DefaultLimit > 0 && o.MaxLimit >= o.DefaultLimit &&
+                           o.CandidateMultiplier is >= 1 and <= 10 && o.MaxCandidateChunks >= o.MaxLimit &&
+                           o.MaxKeywordCandidates is >= 100 and <= 5000 && o.RrfRankConstant > 0 &&
+                           o.RerankWeight is >= 0.1 and <= 5 &&
+                           RagPromptBuilder.KnownVersions.Contains(o.PromptVersion),
+                "Retrieval limits, candidate pool, fusion settings or prompt version are invalid.")
             .ValidateOnStart();
         services.AddOptions<OpenCodeOptions>().Bind(configuration.GetSection(OpenCodeOptions.SectionName))
             .Validate(o => o.TimeoutSeconds is >= 5 and <= 600 && o.MaxConcurrency is >= 1 and <= 16 && o.MaxOutputChars > 0 && (o.Format.Equals("json", StringComparison.OrdinalIgnoreCase) || o.Format.Equals("text", StringComparison.OrdinalIgnoreCase)),
@@ -44,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDocumentStorage>(sp => sp.GetRequiredService<LocalFileDocumentStorage>());
         services.AddSingleton<IDocumentTextExtractor, DocumentTextExtractor>();
         services.AddSingleton<ITextChunker, TextChunker>();
+        services.AddSingleton<IChunkReranker, Bm25ChunkReranker>();
         services.AddHostedService<StorageInitializer>();
 
         services.AddHttpClient<IEmbeddingClient, BgeEmbeddingClient>((sp, client) =>
@@ -82,6 +87,7 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IHttpClientFactory>().CreateClient("qdrant"),
             sp.GetRequiredService<IEmbeddingClient>(),
             sp.GetRequiredService<IOptions<QdrantOptions>>(),
+            sp.GetRequiredService<IOptions<RetrievalOptions>>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<QdrantVectorStore>>()));
         services.AddScoped<IVectorSearch>(sp => sp.GetRequiredService<QdrantVectorStore>());
         services.AddScoped<IVectorAclWriter>(sp => sp.GetRequiredService<QdrantVectorStore>());

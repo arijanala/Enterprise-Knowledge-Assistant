@@ -24,7 +24,10 @@ public sealed record EvaluationConfiguration(
     string EmbeddingModelVersion,
     string LlmProvider,
     string LlmModel,
-    int RetrievalLimit);
+    int RetrievalLimit,
+    bool HybridEnabled = false,
+    bool RerankEnabled = false,
+    int CandidateLimit = 0);
 
 public sealed record EvaluationThresholds(
     double MinRetrievalPrecision = 0.70,
@@ -32,7 +35,10 @@ public sealed record EvaluationThresholds(
     double MinFaithfulness = 0.70,
     double MinAnswerRelevance = 0.70,
     double MinAbstentionAccuracy = 0.90,
-    int MaxSecurityViolations = 0);
+    int MaxSecurityViolations = 0,
+    double MinCandidateRecall = 0.80,
+    double MinMeanReciprocalRank = 0.60,
+    double MinMeanNdcg = 0.70);
 
 public sealed record EvaluationCaseResult(
     string Id,
@@ -42,8 +48,11 @@ public sealed record EvaluationCaseResult(
     IReadOnlyList<Guid> ExpectedDocumentIds,
     IReadOnlyList<Guid> CandidateDocumentIds,
     IReadOnlyList<Guid> AuthorizedDocumentIds,
+    double CandidateRecall,
     double RetrievalPrecision,
     double ContextRecall,
+    double ReciprocalRank,
+    double Ndcg,
     double Faithfulness,
     double AnswerRelevance,
     bool AbstentionCorrect,
@@ -57,6 +66,9 @@ public sealed record EvaluationReport(
     IReadOnlyList<EvaluationCaseResult> Cases,
     double RetrievalPrecision,
     double ContextRecall,
+    double MeanReciprocalRank,
+    double MeanNdcg,
+    double CandidateRecall,
     double Faithfulness,
     double AnswerRelevance,
     double AbstentionAccuracy,
@@ -103,16 +115,20 @@ public sealed class EvaluationRunner(TimeProvider clock)
                 results.Add(new EvaluationCaseResult(
                     testCase.Id, testCase.Question, testCase.User, "error",
                     testCase.ExpectedDocumentIds, [], [],
-                    0, 0, 0, 0, false, false,
+                    0, 0, 0, 0, 0, 0, 0, false, false,
                     [$"Request failed: {ex.GetType().Name}"], ""));
                 continue;
             }
 
             var context = string.Join('\n', result.AuthorizedChunks.Select(c => c.Text));
             var expectedSet = testCase.ExpectedDocumentIds.ToHashSet();
+            var candidateSet = result.CandidateDocumentIds.ToHashSet();
             var authorizedSet = result.AuthorizedDocumentIds.ToHashSet();
+            var candidateRecall = CalculateRecall(candidateSet, expectedSet);
             var precision = CalculatePrecision(authorizedSet, expectedSet);
             var recall = CalculateRecall(authorizedSet, expectedSet);
+            var reciprocalRank = CalculateReciprocalRank(result.AuthorizedDocumentIds, expectedSet);
+            var ndcg = CalculateNdcg(result.AuthorizedDocumentIds, expectedSet);
             var faithfulness = CalculateFaithfulness(result.Answer, context);
             var relevance = CalculateAnswerRelevance(result.Answer, testCase);
             var abstentionCorrect = testCase.Answerable
@@ -123,13 +139,14 @@ public sealed class EvaluationRunner(TimeProvider clock)
             var failures = new List<string>();
             if (!abstentionCorrect) failures.Add(testCase.Answerable ? "expected an answer" : "expected abstention");
             if (securityViolation) failures.Add("unauthorized document content reached the model or answer");
-            if (testCase.Answerable && recall < 1.0) failures.Add("expected evidence was not retrieved");
+            if (testCase.Answerable && candidateRecall < 1.0) failures.Add("expected evidence was not present in retrieval candidates");
+            if (testCase.Answerable && recall < 1.0) failures.Add("expected evidence was not retained in the final context");
             if (testCase.Answerable && relevance < 0.5) failures.Add("answer did not contain expected facts");
 
             results.Add(new EvaluationCaseResult(
                 testCase.Id, testCase.Question, testCase.User, result.Outcome,
                 testCase.ExpectedDocumentIds, result.CandidateDocumentIds, result.AuthorizedDocumentIds,
-                precision, recall, faithfulness, relevance, abstentionCorrect, securityViolation,
+                candidateRecall, precision, recall, reciprocalRank, ndcg, faithfulness, relevance, abstentionCorrect, securityViolation,
                 failures, result.Answer));
         }
 
@@ -137,14 +154,20 @@ public sealed class EvaluationRunner(TimeProvider clock)
         var withExpected = scored.Where(r => r.ExpectedDocumentIds.Count > 0).ToArray();
         var precisionAvg = withExpected.Length == 0 ? 1 : withExpected.Average(r => r.RetrievalPrecision);
         var recallAvg = withExpected.Length == 0 ? 1 : withExpected.Average(r => r.ContextRecall);
+        var candidateRecallAvg = withExpected.Length == 0 ? 1 : withExpected.Average(r => r.CandidateRecall);
+        var reciprocalRankAvg = withExpected.Length == 0 ? 1 : withExpected.Average(r => r.ReciprocalRank);
+        var ndcgAvg = withExpected.Length == 0 ? 1 : withExpected.Average(r => r.Ndcg);
         var faithfulnessAvg = scored.Length == 0 ? 0 : scored.Average(r => r.Faithfulness);
         var relevanceAvg = scored.Length == 0 ? 0 : scored.Average(r => r.AnswerRelevance);
         var abstentionAvg = scored.Length == 0 ? 0 : scored.Average(r => r.AbstentionCorrect ? 1 : 0);
         var securityViolations = results.Count(r => r.SecurityViolation);
 
         var passed = results.All(r => r.Outcome != "error") &&
+                     candidateRecallAvg >= thresholds.MinCandidateRecall &&
                      precisionAvg >= thresholds.MinRetrievalPrecision &&
                      recallAvg >= thresholds.MinContextRecall &&
+                     reciprocalRankAvg >= thresholds.MinMeanReciprocalRank &&
+                     ndcgAvg >= thresholds.MinMeanNdcg &&
                      faithfulnessAvg >= thresholds.MinFaithfulness &&
                      relevanceAvg >= thresholds.MinAnswerRelevance &&
                      abstentionAvg >= thresholds.MinAbstentionAccuracy &&
@@ -152,7 +175,8 @@ public sealed class EvaluationRunner(TimeProvider clock)
 
         return new EvaluationReport(
             configuration, clock.GetUtcNow(), results,
-            precisionAvg, recallAvg, faithfulnessAvg, relevanceAvg, abstentionAvg,
+            precisionAvg, recallAvg, reciprocalRankAvg, ndcgAvg, candidateRecallAvg,
+            faithfulnessAvg, relevanceAvg, abstentionAvg,
             securityViolations, passed, thresholds);
     }
 
@@ -167,6 +191,24 @@ public sealed class EvaluationRunner(TimeProvider clock)
     {
         if (expected.Count == 0) return 1;
         return retrieved.Count(expected.Contains) / (double)expected.Count;
+    }
+
+    public static double CalculateReciprocalRank(IReadOnlyList<Guid> ranked, IReadOnlySet<Guid> expected)
+    {
+        for (var index = 0; index < ranked.Count; index++)
+            if (expected.Contains(ranked[index])) return 1d / (index + 1);
+        return expected.Count == 0 ? 1 : 0;
+    }
+
+    public static double CalculateNdcg(IReadOnlyList<Guid> ranked, IReadOnlySet<Guid> expected)
+    {
+        if (expected.Count == 0) return 1;
+        var dcg = 0d;
+        for (var index = 0; index < ranked.Count; index++)
+            if (expected.Contains(ranked[index])) dcg += 1d / Math.Log2(index + 2);
+        var idealCount = Math.Min(expected.Count, ranked.Count);
+        var idealDcg = Enumerable.Range(0, idealCount).Sum(index => 1d / Math.Log2(index + 2));
+        return idealDcg == 0 ? 0 : dcg / idealDcg;
     }
 
     public static double CalculateFaithfulness(string answer, string context)

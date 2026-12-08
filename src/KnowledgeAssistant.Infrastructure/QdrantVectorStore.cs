@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 using KnowledgeAssistant.Application;
 using KnowledgeAssistant.Domain;
 using Microsoft.Extensions.Logging;
@@ -20,11 +21,13 @@ public sealed class QdrantVectorStore(
     HttpClient http,
     IEmbeddingClient embeddings,
     IOptions<QdrantOptions> options,
+    IOptions<RetrievalOptions> retrievalOptions,
     ILogger<QdrantVectorStore> logger) : IVectorSearch, IVectorAclWriter, IVectorIndexWriter
 {
     private readonly SemaphoreSlim _ensureLock = new(1, 1);
     private volatile bool _ensured;
     private string Collection => options.Value.CollectionName;
+    private RetrievalOptions Retrieval => retrievalOptions.Value;
 
     public async Task EnsureCollectionAsync(CancellationToken ct)
     {
@@ -53,6 +56,18 @@ public sealed class QdrantVectorStore(
                 if (index.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict) continue;
                 index.EnsureSuccessStatusCode();
             }
+
+            if (Retrieval.Hybrid)
+            {
+                var schema = new
+                {
+                    field_name = "text",
+                    field_schema = new { type = "text", tokenizer = "word", lowercase = true, min_token_len = 2, max_token_len = 64 }
+                };
+                using var index = await http.PutAsJsonAsync($"collections/{Collection}/index", schema, ct);
+                if (index.StatusCode != HttpStatusCode.Conflict)
+                    index.EnsureSuccessStatusCode();
+            }
             _ensured = true;
         }
         finally
@@ -63,26 +78,26 @@ public sealed class QdrantVectorStore(
 
     public async Task<IReadOnlyList<RetrievedChunk>> SearchAsync(string question, AccessScope scope, int limit, CancellationToken ct)
     {
+        if (limit <= 0) return [];
         if (!scope.IsAdministrator && scope.UserIds.Count + scope.Groups.Count + scope.Roles.Count == 0) return [];
 
+        await EnsureCollectionAsync(ct);
         var vector = await embeddings.EmbedAsync(question, isQuery: true, ct);
-        var must = new List<object> { new { key = "tenant_id", match = new { value = scope.TenantId } } };
-        var should = new List<object>();
-        if (!scope.IsAdministrator)
-        {
-            foreach (var id in scope.UserIds) should.Add(new { key = "acl_user_ids", match = new { value = id } });
-            foreach (var id in scope.Groups) should.Add(new { key = "acl_group_ids", match = new { value = id } });
-            foreach (var id in scope.Roles) should.Add(new { key = "acl_role_ids", match = new { value = id } });
-        }
+        var filter = BuildAccessFilter(scope);
+        if (!Retrieval.Hybrid)
+            return await SearchVectorAsync(vector, filter, limit, ct);
 
-        var body = new
-        {
-            vector,
-            limit,
-            with_payload = true,
-            with_vector = false,
-            filter = new { must, should }
-        };
+        // Both candidate sources use the same tenant and ACL predicate. No cross-tenant
+        // passage is pulled into the application process for fusion or reranking.
+        var vectorTask = SearchVectorAsync(vector, filter, limit, ct);
+        var textTask = SearchTextAsync(question, scope, limit, ct);
+        await Task.WhenAll(vectorTask, textTask);
+        return FuseRanks(vectorTask.Result, textTask.Result, limit, Retrieval.RrfRankConstant);
+    }
+
+    private async Task<IReadOnlyList<RetrievedChunk>> SearchVectorAsync(float[] vector, object filter, int limit, CancellationToken ct)
+    {
+        var body = new { vector, limit, with_payload = true, with_vector = false, filter };
         using var response = await http.PostAsJsonAsync($"collections/{Collection}/points/search", body, ct);
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<SearchEnvelope>(cancellationToken: ct) ?? new();
@@ -90,6 +105,100 @@ public sealed class QdrantVectorStore(
             .Where(x => x.Payload is not null && x.Payload.DocumentId != Guid.Empty && !string.IsNullOrWhiteSpace(x.Payload.Text))
             .Select(x => new RetrievedChunk(x.Payload!.DocumentId, x.Payload.Name ?? "Document", x.Payload.Text!, x.Score))
             .ToArray();
+    }
+
+    private async Task<IReadOnlyList<RetrievedChunk>> SearchTextAsync(string question, AccessScope scope, int limit, CancellationToken ct)
+    {
+        const int pageSize = 128;
+        var maxCandidates = Math.Clamp(Retrieval.MaxKeywordCandidates, 100, 5000);
+        var hits = new List<RetrievedChunk>(Math.Min(maxCandidates, limit * 8));
+        var filter = BuildAccessFilter(scope, includeText: question);
+        JsonElement? offset = null;
+
+        while (hits.Count < maxCandidates)
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["limit"] = Math.Min(pageSize, maxCandidates - hits.Count),
+                ["with_payload"] = true,
+                ["with_vector"] = false,
+                ["filter"] = filter
+            };
+            if (offset.HasValue) body["offset"] = offset.Value;
+
+            using var response = await http.PostAsJsonAsync($"collections/{Collection}/points/scroll", body, ct);
+            response.EnsureSuccessStatusCode();
+            var page = await response.Content.ReadFromJsonAsync<ScrollEnvelope>(cancellationToken: ct)
+                       ?? throw new InvalidOperationException("Qdrant returned an empty text-search page.");
+            foreach (var point in page.Result?.Points ?? [])
+            {
+                if (point.Payload is null || point.Payload.DocumentId == Guid.Empty || string.IsNullOrWhiteSpace(point.Payload.Text)) continue;
+                hits.Add(new RetrievedChunk(point.Payload.DocumentId, point.Payload.Name ?? "Document", point.Payload.Text, 0));
+            }
+
+            offset = page.Result?.NextPageOffset;
+            if (page.Result is null || page.Result.Points.Count < pageSize || offset is null || offset.Value.ValueKind == JsonValueKind.Null) break;
+        }
+
+        return Bm25ChunkReranker.Score(question, hits)
+            .Select((item, index) => (item.Chunk with { Score = item.Score }, item.Score, index))
+            .Where(item => item.Score > 0)
+            .OrderByDescending(item => item.Score)
+            .ThenBy(item => item.index)
+            .Take(Math.Min(maxCandidates, Math.Max(limit * 5, limit)))
+            .Select(item => item.Item1)
+            .ToArray();
+    }
+
+    private static object BuildAccessFilter(AccessScope scope, string? includeText = null)
+    {
+        var must = new List<object>
+        {
+            new { key = "tenant_id", match = new { value = scope.TenantId } }
+        };
+        if (!string.IsNullOrWhiteSpace(includeText))
+            must.Add(new { key = "text", match = new { text = includeText } });
+
+        var filter = new Dictionary<string, object> { ["must"] = must };
+        if (!scope.IsAdministrator)
+        {
+            var should = new List<object>();
+            should.AddRange(scope.UserIds.Select(id => (object)new { key = "acl_user_ids", match = new { value = id } }));
+            should.AddRange(scope.Groups.Select(id => (object)new { key = "acl_group_ids", match = new { value = id } }));
+            should.AddRange(scope.Roles.Select(id => (object)new { key = "acl_role_ids", match = new { value = id } }));
+            if (should.Count == 0) throw new InvalidOperationException("ACL filter cannot be empty for a non-administrator.");
+            filter["should"] = should;
+        }
+        return filter;
+    }
+
+    internal static IReadOnlyList<RetrievedChunk> FuseRanks(
+        IReadOnlyList<RetrievedChunk> vectorHits,
+        IReadOnlyList<RetrievedChunk> textHits,
+        int limit,
+        int rankConstant)
+    {
+        var fused = new Dictionary<string, (RetrievedChunk Chunk, double Score, int FirstRank)>();
+        AddRanked(vectorHits);
+        AddRanked(textHits);
+        return fused.Values.OrderByDescending(item => item.Score)
+            .ThenBy(item => item.FirstRank)
+            .Take(limit)
+            .Select(item => item.Chunk with { Score = Math.Round(item.Score, 6) })
+            .ToArray();
+
+        void AddRanked(IReadOnlyList<RetrievedChunk> ranked)
+        {
+            for (var index = 0; index < ranked.Count; index++)
+            {
+                var chunk = ranked[index];
+                var key = $"{chunk.DocumentId:N}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(chunk.Text)))}";
+                var contribution = 1d / (rankConstant + index + 1);
+                if (fused.TryGetValue(key, out var current))
+                    fused[key] = (current.Chunk, current.Score + contribution, Math.Min(current.FirstRank, index));
+                else fused[key] = (chunk, contribution, index);
+            }
+        }
     }
 
     public async Task ReplaceDocumentAclAsync(string tenantId, Guid documentId, IReadOnlyList<DocumentGrant> grants, CancellationToken ct)
@@ -197,6 +306,17 @@ public sealed class QdrantVectorStore(
     private sealed class SearchEnvelope
     {
         [JsonPropertyName("result")] public List<Point> Result { get; set; } = [];
+    }
+
+    private sealed class ScrollEnvelope
+    {
+        [JsonPropertyName("result")] public ScrollResult? Result { get; set; }
+    }
+
+    private sealed class ScrollResult
+    {
+        [JsonPropertyName("points")] public List<Point> Points { get; set; } = [];
+        [JsonPropertyName("next_page_offset")] public JsonElement? NextPageOffset { get; set; }
     }
 
     private sealed class Point

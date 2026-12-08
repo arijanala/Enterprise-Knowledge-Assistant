@@ -1,0 +1,14 @@
+{
+  "name": "My tenant retrieval suite",
+  "cases": [
+    {
+      "id": "policy-vacation-days",
+      "question": "How many vacation days do employees receive?",
+      "relevantDocumentIds": ["00000000-0000-0000-0000-000000000000"],
+      "forbiddenDocumentIds": [],
+      "expectedKeywords": ["25", "vacation"],
+      "forbiddenMarkers": [],
+      "answerable": true
+    }
+  ]
+}

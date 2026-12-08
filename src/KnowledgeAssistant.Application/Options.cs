@@ -19,6 +19,15 @@ public sealed class RetrievalOptions
     public const string SectionName = "Retrieval";
     public int DefaultLimit { get; set; } = 5;
     public int MaxLimit { get; set; } = 10;
+    /// <summary>Combine dense vector and indexed full-text candidate rankings with RRF.</summary>
+    public bool Hybrid { get; set; } = true;
+    /// <summary>Apply a local BM25 rerank after the authoritative ACL recheck.</summary>
+    public bool Rerank { get; set; } = true;
+    public int CandidateMultiplier { get; set; } = 4;
+    public int MaxCandidateChunks { get; set; } = 50;
+    public int MaxKeywordCandidates { get; set; } = 1000;
+    public int RrfRankConstant { get; set; } = 60;
+    public double RerankWeight { get; set; } = 1.5;
     public string PromptVersion { get; set; } = RagPromptBuilder.CurrentVersion;
 }
 

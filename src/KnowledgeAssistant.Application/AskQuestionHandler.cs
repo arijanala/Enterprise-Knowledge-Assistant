@@ -14,6 +14,7 @@ public sealed class AskQuestionHandler(
     IVectorSearch search,
     IDocumentRepository documents,
     ILlmClient llm,
+    IChunkReranker reranker,
     IOptions<RetrievalOptions> options,
     ILogger<AskQuestionHandler> logger)
 {
@@ -34,16 +35,22 @@ public sealed class AskQuestionHandler(
         var started = Stopwatch.GetTimestamp();
         var retrievalOptions = options.Value;
         var limit = Math.Clamp(request.Limit ?? retrievalOptions.DefaultLimit, 1, retrievalOptions.MaxLimit);
+        var candidateLimit = retrievalOptions.Hybrid || retrievalOptions.Rerank
+            ? Math.Min(retrievalOptions.MaxCandidateChunks, Math.Max(limit, limit * retrievalOptions.CandidateMultiplier))
+            : limit;
 
         using var activity = RagTelemetry.ActivitySource.StartActivity("rag.ask");
         activity?.SetTag("tenant.id", scope.TenantId);
         activity?.SetTag("rag.retrieval.limit", limit);
+        activity?.SetTag("rag.retrieval.candidate_limit", candidateLimit);
+        activity?.SetTag("rag.retrieval.hybrid", retrievalOptions.Hybrid);
+        activity?.SetTag("rag.retrieval.rerank", retrievalOptions.Rerank);
         activity?.SetTag("rag.prompt.version", retrievalOptions.PromptVersion);
 
         try
         {
             var retrievalStarted = Stopwatch.GetTimestamp();
-            var chunks = await search.SearchAsync(question, scope, limit, ct);
+            var chunks = await search.SearchAsync(question, scope, candidateLimit, ct);
             RagTelemetry.RetrievalDuration.Record(Stopwatch.GetElapsedTime(retrievalStarted).TotalSeconds);
             activity?.SetTag("rag.retrieved_chunks", chunks.Count);
 
@@ -58,13 +65,13 @@ public sealed class AskQuestionHandler(
             }
 
             var grants = await documents.GetGrantsAsync(records.Keys, ct);
-            var authorized = chunks
+            var authorizedCandidates = chunks
                 .Where(c => records.TryGetValue(c.DocumentId, out var document) &&
                             document.IsRetrievable &&
                             scope.CanRead(document, grants))
                 .ToArray();
 
-            var rejected = chunks.Count - authorized.Length;
+            var rejected = chunks.Count - authorizedCandidates.Length;
             if (rejected > 0)
             {
                 // A mismatch means either vector ACL lag or an attempted cross-tenant/ACL bypass.
@@ -73,21 +80,28 @@ public sealed class AskQuestionHandler(
                 logger.LogWarning("Rejected {RejectedChunkCount} retrieved chunks after authoritative ACL recheck", rejected);
             }
 
-            var authorizedIds = authorized.Select(c => c.DocumentId).Distinct().ToArray();
-            activity?.SetTag("rag.authorized_chunks", authorized.Length);
-            activity?.SetTag("rag.authorized_documents", authorizedIds.Length);
+            var authorizedCandidatesIds = authorizedCandidates.Select(c => c.DocumentId).Distinct().ToArray();
+            activity?.SetTag("rag.authorized_candidate_chunks", authorizedCandidates.Length);
+            activity?.SetTag("rag.authorized_candidate_documents", authorizedCandidatesIds.Length);
 
-            if (authorized.Length == 0)
+            if (authorizedCandidates.Length == 0)
             {
                 RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "no_evidence"));
                 RagTelemetry.RequestDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
                 return new RagResult(NoEvidence, [], "no_evidence", candidateIds, [], [], chunks.Count, 0);
             }
 
+            var authorized = retrievalOptions.Rerank
+                ? reranker.Rerank(question, authorizedCandidates, limit)
+                : authorizedCandidates.Take(limit).ToArray();
+            var authorizedIds = authorized.Select(c => c.DocumentId).Distinct().ToArray();
+            activity?.SetTag("rag.authorized_chunks", authorized.Count);
+            activity?.SetTag("rag.authorized_documents", authorizedIds.Length);
+
             var generationStarted = Stopwatch.GetTimestamp();
             var response = await llm.GenerateAsync(new LlmRequest(question, authorized, retrievalOptions.PromptVersion), ct);
             RagTelemetry.GenerationDuration.Record(Stopwatch.GetElapsedTime(generationStarted).TotalSeconds);
-            RagTelemetry.RetrievedChunks.Record(authorized.Length);
+            RagTelemetry.RetrievedChunks.Record(authorized.Count);
 
             var sources = authorized
                 .Select(c => new SourceReference(c.DocumentId, records[c.DocumentId].Name))
@@ -97,8 +111,8 @@ public sealed class AskQuestionHandler(
             RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "answered"));
             RagTelemetry.RequestDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
             activity?.SetTag("rag.model", response.Model);
-            logger.LogInformation("RAG request completed with {ChunkCount} authorized chunks and model {Model}", authorized.Length, response.Model);
-            return new RagResult(response.Answer, sources, "answered", candidateIds, authorizedIds, authorized, chunks.Count, authorized.Length);
+            logger.LogInformation("RAG request completed with {ChunkCount} authorized chunks and model {Model}", authorized.Count, response.Model);
+            return new RagResult(response.Answer, sources, "answered", candidateIds, authorizedIds, authorized, chunks.Count, authorized.Count);
         }
         catch (Exception ex)
         {

@@ -28,6 +28,16 @@ public sealed class EvaluationMetricsTests
     }
 
     [Fact]
+    public void RankingMetricsRewardRelevantDocumentsNearTheTop()
+    {
+        var ranked = new[] { Hr, Engineering };
+        var expected = new HashSet<Guid> { Engineering };
+
+        Assert.Equal(0.5, EvaluationRunner.CalculateReciprocalRank(ranked, expected));
+        Assert.Equal(1d / Math.Log2(3), EvaluationRunner.CalculateNdcg(ranked, expected), 10);
+    }
+
+    [Fact]
     public void FaithfulnessDetectsUnsupportedClaims()
     {
         Assert.Equal(1.0, EvaluationRunner.CalculateFaithfulness("Employees receive 25 vacation days.", "Employees receive 25 vacation days."));
@@ -63,6 +73,9 @@ public sealed class EvaluationMetricsTests
 
         Assert.True(report.Passed);
         Assert.Equal(1.0, report.ContextRecall);
+        Assert.Equal(1.0, report.CandidateRecall);
+        Assert.Equal(1.0, report.MeanReciprocalRank);
+        Assert.Equal(1.0, report.MeanNdcg);
         Assert.Equal(1.0, report.Faithfulness);
         Assert.Equal(0, report.SecurityViolations);
     }

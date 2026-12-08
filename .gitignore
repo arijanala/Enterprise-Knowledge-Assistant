@@ -10,3 +10,5 @@ TestResults/
 *.trx
 evaluation/results/*
 !evaluation/results/.gitkeep
+tools/RetrievalEvaluation/evaluation/results/*
+!tools/RetrievalEvaluation/evaluation/results/.gitkeep

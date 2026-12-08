@@ -55,6 +55,12 @@ public interface IVectorSearch
     Task<IReadOnlyList<RetrievedChunk>> SearchAsync(string question, AccessScope scope, int limit, CancellationToken ct);
 }
 
+/// <summary>Ranks only passages that have already passed the authoritative tenant and ACL check.</summary>
+public interface IChunkReranker
+{
+    IReadOnlyList<RetrievedChunk> Rerank(string question, IReadOnlyList<RetrievedChunk> candidates, int limit);
+}
+
 public interface IVectorAclWriter
 {
     Task ReplaceDocumentAclAsync(string tenantId, Guid documentId, IReadOnlyList<DocumentGrant> grants, CancellationToken ct);
