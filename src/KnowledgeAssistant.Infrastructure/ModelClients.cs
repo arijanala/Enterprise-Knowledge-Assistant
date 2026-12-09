@@ -120,7 +120,7 @@ public sealed class OpenCodeCliClient(
                 catch (IOException)
                 {
                     // The process may exit before it consumes the complete prompt. Its exit
-                    // code and stderr below provide the useful failure classification.
+                    // code and captured output below provide the useful failure classification.
                 }
                 finally
                 {
@@ -131,14 +131,18 @@ public sealed class OpenCodeCliClient(
                 var (output, outputTruncated) = await stdoutTask;
                 var (error, _) = await stderrTask;
 
-                var detected = process.ExitCode != 0 ? DetectProviderFailure(error) : null;
+                var detected = process.ExitCode != 0
+                    ? DetectProviderFailure(error) ?? DetectOutputFailure(output)
+                    : null;
                 if (detected is not null)
                     throw new LlmUnavailableException(detected.Value.Message, statusCode: detected.Value.StatusCode);
                 if (outputTruncated)
                     throw new LlmUnavailableException("LLM provider output exceeded the configured limit.", statusCode: (int)HttpStatusCode.BadGateway);
                 if (process.ExitCode != 0)
                 {
-                    logger.LogWarning("OpenCode exited with code {ExitCode}; stderr length {StderrLength}", process.ExitCode, error.Length);
+                    logger.LogWarning(
+                        "OpenCode exited with code {ExitCode}; stderr length {StderrLength}; provider error {ProviderError}",
+                        process.ExitCode, error.Length, DescribeOutputFailure(output));
                     throw new LlmUnavailableException("LLM provider is unavailable.");
                 }
 
@@ -180,9 +184,19 @@ public sealed class OpenCodeCliClient(
         {
             [agentName] = new
             {
-                description = "Generates grounded RAG answers with all tools disabled.",
+                description = "Generates grounded RAG answers with no useful tools available.",
                 mode = "primary",
-                permissions = new[] { new { action = "*", resource = "*", effect = "deny" } }
+                // Rules are evaluated in order and the last match wins; agent rules are
+                // appended after the base policy.
+                permissions = new object[]
+                {
+                    new { action = "*", resource = "*", effect = "deny" },
+                    // OpenCode's free provider rejects an agent whose tool list is empty
+                    // with a synthetic rate-limit error (HTTP 429), so one rule must stay
+                    // enabled. Reads are limited to the throwaway working directory's own
+                    // config file; every other path and tool remains denied.
+                    new { action = "read", resource = "opencode.json", effect = "allow" }
+                }
             }
         }
     });
@@ -261,7 +275,7 @@ public sealed class OpenCodeCliClient(
             }
             catch (JsonException)
             {
-                // Ignore non-JSON CLI diagnostics; provider details are classified from stderr.
+                // Ignore non-JSON CLI diagnostics; provider errors are classified separately.
             }
         }
         return text.ToString().Trim();
@@ -275,6 +289,59 @@ public sealed class OpenCodeCliClient(
             return (503, "OpenCode provider authentication failed.");
         if (Regex.IsMatch(stderr, "AI_APICallError|provider.*unavailable|\\b502\\b", RegexOptions.IgnoreCase))
             return (502, "OpenCode provider could not complete the request.");
+        return null;
+    }
+
+    /// <summary>
+    /// With <c>--format json</c> the CLI writes provider failures to standard output as
+    /// <c>{"type":"error","error":{...}}</c> events, so stderr is often empty. Classify those
+    /// events as well, otherwise a rate limit is reported as a generic 503.
+    /// </summary>
+    internal static (int StatusCode, string Message)? DetectOutputFailure(string stdout)
+    {
+        var failure = FindOutputFailure(stdout);
+        if (failure is null) return null;
+
+        var (type, status, _) = failure.Value;
+        if (status == 429 || type.Contains("free-limit", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("rate", StringComparison.OrdinalIgnoreCase))
+            return (429, "OpenCode provider rate limit reached. Try again later.");
+        if (status == 401 || type.Contains("auth", StringComparison.OrdinalIgnoreCase))
+            return (503, "OpenCode provider authentication failed.");
+        if (status >= 500 || type.StartsWith("provider.", StringComparison.OrdinalIgnoreCase))
+            return (502, "OpenCode provider could not complete the request.");
+        return null;
+    }
+
+    internal static string DescribeOutputFailure(string stdout)
+    {
+        var failure = FindOutputFailure(stdout);
+        return failure is null ? "none" : $"{failure.Value.Type} ({failure.Value.Status})";
+    }
+
+    private static (string Type, int Status, string Message)? FindOutputFailure(string stdout)
+    {
+        foreach (var rawLine in stdout.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                var root = json.RootElement;
+                if (!root.TryGetProperty("type", out var type) || type.GetString() != "error" ||
+                    !root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+                    continue;
+                var errorType = error.TryGetProperty("type", out var typeValue) ? typeValue.GetString() ?? "" : "";
+                var status = error.TryGetProperty("status", out var statusValue) && statusValue.TryGetInt32(out var parsed) ? parsed : 0;
+                var message = error.TryGetProperty("message", out var messageValue) ? messageValue.GetString() ?? "" : "";
+                return (errorType, status, message);
+            }
+            catch (JsonException)
+            {
+                // Ignore non-JSON diagnostics.
+            }
+        }
         return null;
     }
 
