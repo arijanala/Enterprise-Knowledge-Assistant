@@ -32,8 +32,20 @@ public sealed class DistributedCacheTicketStore(IDistributedCache cache) : ITick
 
     public async Task<AuthenticationTicket?> RetrieveAsync(string key)
     {
-        var bytes = await cache.GetAsync(Prefix + key);
-        return bytes is null ? null : TicketSerializer.Default.Deserialize(bytes);
+        var cacheKey = Prefix + key;
+        var bytes = await cache.GetAsync(cacheKey);
+        if (bytes is null) return null;
+        try
+        {
+            return TicketSerializer.Default.Deserialize(bytes);
+        }
+        catch (Exception)
+        {
+            // A stale or incompatible payload must not fail every request. Drop it so the
+            // caller treats the session as gone and challenges the user again.
+            await cache.RemoveAsync(cacheKey);
+            return null;
+        }
     }
 
     public Task RemoveAsync(string key) => cache.RemoveAsync(Prefix + key);

@@ -52,7 +52,7 @@ public sealed class QdrantHybridSearchTests
         Assert.Equal("billing termination", lexicalQuery.GetProperty("query").GetProperty("text").GetString());
         Assert.Equal("text", lexicalQuery.GetProperty("using").GetString());
         Assert.Equal(10, lexicalQuery.GetProperty("limit").GetInt32());
-        Assert.Equal(new[] { "document_id", "document_name", "text" },
+        Assert.Equal(new[] { "document_id", "document_name", "text", "chunk_index" },
             lexicalQuery.GetProperty("with_payload").EnumerateArray().Select(value => value.GetString()).ToArray());
         Assert.Equal(0, handler.ScrollCalls);
         Assert.Contains(handler.TextIndexSchemas, schema =>

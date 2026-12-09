@@ -81,12 +81,22 @@ public sealed class EmbeddingHealthCheck(IEmbeddingClient embeddings) : IHealthC
     }
 }
 
+/// <summary>One immutable health result. Readers never see a half-written entry.</summary>
+public sealed record CachedHealthResult(string Key, HealthCheckResult Result, DateTimeOffset ExpiresAt);
+
 public sealed class OpenCodeHealthCheckCache
 {
     public SemaphoreSlim Gate { get; } = new(1, 1);
-    public string? Key { get; set; }
-    public DateTimeOffset ExpiresAt { get; set; }
-    public HealthCheckResult? Result { get; set; }
+    private CachedHealthResult? _snapshot;
+
+    /// <summary>Returns the fresh entry for <paramref name="key"/>, or null when absent or expired.</summary>
+    public CachedHealthResult? TryGet(string key, DateTimeOffset now)
+    {
+        var snapshot = Volatile.Read(ref _snapshot);
+        return snapshot is not null && snapshot.Key == key && now < snapshot.ExpiresAt ? snapshot : null;
+    }
+
+    public void Publish(CachedHealthResult snapshot) => Volatile.Write(ref _snapshot, snapshot);
 }
 
 public sealed class OpenCodeHealthCheck(
@@ -95,6 +105,8 @@ public sealed class OpenCodeHealthCheck(
     TimeProvider clock) : IHealthCheck
 {
     private static readonly TimeSpan HealthyCacheDuration = TimeSpan.FromSeconds(30);
+    // Cache failures briefly as well: an unhealthy probe must not spawn a process per request.
+    private static readonly TimeSpan FailureCacheDuration = TimeSpan.FromSeconds(5);
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
@@ -104,16 +116,14 @@ public sealed class OpenCodeHealthCheck(
 
         var executable = OpenCodeCliClient.ResolveExecutable(value.Executable);
         var cacheKey = $"{executable}|{value.Model}";
-        var now = clock.GetUtcNow();
-        if (cache.Result is { } cached && cache.Key == cacheKey && now < cache.ExpiresAt)
-            return cached;
+        if (cache.TryGet(cacheKey, clock.GetUtcNow()) is { } cached)
+            return cached.Result;
 
         await cache.Gate.WaitAsync(cancellationToken);
         try
         {
-            now = clock.GetUtcNow();
-            if (cache.Result is { } latest && cache.Key == cacheKey && now < cache.ExpiresAt)
-                return latest;
+            if (cache.TryGet(cacheKey, clock.GetUtcNow()) is { } latest)
+                return latest.Result;
 
             var startInfo = new ProcessStartInfo(executable)
             {
@@ -128,7 +138,7 @@ public sealed class OpenCodeHealthCheck(
 
             using var process = Process.Start(startInfo);
             if (process is null)
-                return HealthCheckResult.Unhealthy("OpenCode CLI did not start.");
+                return Publish(cacheKey, HealthCheckResult.Unhealthy("OpenCode CLI did not start."), FailureCacheDuration);
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
@@ -145,7 +155,8 @@ public sealed class OpenCodeHealthCheck(
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { /* best effort */ }
                 await ObserveAsync(stdout);
                 await ObserveAsync(stderr);
-                return HealthCheckResult.Unhealthy("OpenCode CLI --version timed out.");
+                return Publish(cacheKey,
+                    HealthCheckResult.Unhealthy("OpenCode CLI --version timed out."), FailureCacheDuration);
             }
 
             var output = await stdout;
@@ -161,22 +172,28 @@ public sealed class OpenCodeHealthCheck(
                 var healthy = HealthCheckResult.Healthy(string.IsNullOrWhiteSpace(detail)
                     ? "OpenCode CLI is reachable."
                     : $"OpenCode CLI is reachable ({detail}).");
-                cache.Key = cacheKey;
-                cache.Result = healthy;
-                cache.ExpiresAt = clock.GetUtcNow() + HealthyCacheDuration;
-                return healthy;
+                return Publish(cacheKey, healthy, HealthyCacheDuration);
             }
 
-            return HealthCheckResult.Unhealthy($"OpenCode CLI --version exited with code {process.ExitCode}.");
+            return Publish(cacheKey,
+                HealthCheckResult.Unhealthy($"OpenCode CLI --version exited with code {process.ExitCode}."),
+                FailureCacheDuration);
         }
         catch (Exception ex)
         {
-            return HealthCheckResult.Unhealthy("OpenCode CLI could not be started.", ex);
+            return Publish(cacheKey,
+                HealthCheckResult.Unhealthy("OpenCode CLI could not be started.", ex), FailureCacheDuration);
         }
         finally
         {
             cache.Gate.Release();
         }
+    }
+
+    private HealthCheckResult Publish(string cacheKey, HealthCheckResult result, TimeSpan duration)
+    {
+        cache.Publish(new CachedHealthResult(cacheKey, result, clock.GetUtcNow() + duration));
+        return result;
     }
 
     private static async Task ObserveAsync(Task<string> task)

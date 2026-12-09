@@ -17,6 +17,8 @@ public sealed class QdrantCollectionState
     public SemaphoreSlim Lock { get; } = new(1, 1);
     public volatile bool Ensured;
     public volatile bool SupportsServerBm25 = true;
+    /// <summary>Set when no text index can be created, so search degrades to vector-only.</summary>
+    public volatile bool TextSearchDisabled;
 }
 
 /// <summary>
@@ -71,53 +73,77 @@ public sealed class QdrantVectorStore(
                     chunkIndex.EnsureSuccessStatusCode();
             }
 
-            if (Retrieval.Hybrid)
-            {
-                var bm25Schema = new
-                {
-                    field_name = "text",
-                    field_schema = new
-                    {
-                        type = "text",
-                        tokenizer = "word",
-                        lowercase = true,
-                        min_token_len = 2,
-                        max_token_len = 64,
-                        scoring = new { type = "bm25" }
-                    }
-                };
-                using var index = await http.PutAsJsonAsync($"collections/{Collection}/index", bm25Schema, ct);
-                if (index.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
-                {
-                    // Qdrant < 1.20 (e.g. v1.16.2 in local Compose) does not support payload scoring:bm25.
-                    _state.SupportsServerBm25 = false;
-                    var fallbackSchema = new
-                    {
-                        field_name = "text",
-                        field_schema = new
-                        {
-                            type = "text",
-                            tokenizer = "word",
-                            lowercase = true,
-                            min_token_len = 2,
-                            max_token_len = 64
-                        }
-                    };
-                    using var fallbackIndex = await http.PutAsJsonAsync($"collections/{Collection}/index", fallbackSchema, ct);
-                    if (fallbackIndex.StatusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.Conflict))
-                        fallbackIndex.EnsureSuccessStatusCode();
-                }
-                else if (index.StatusCode != HttpStatusCode.Conflict)
-                {
-                    index.EnsureSuccessStatusCode();
-                }
-            }
+            if (Retrieval.Hybrid) await EnsureTextIndexAsync(ct);
             _state.Ensured = true;
         }
         finally
         {
             _state.Lock.Release();
         }
+    }
+
+    /// <summary>
+    /// Creates the full-text index the lexical branch needs. A rejected index must not break the
+    /// collection: hybrid search is turned off for this process and search continues vector-only.
+    /// </summary>
+    private async Task EnsureTextIndexAsync(CancellationToken ct)
+    {
+        try
+        {
+            var bm25Schema = new
+            {
+                field_name = "text",
+                field_schema = new
+                {
+                    type = "text",
+                    tokenizer = "word",
+                    lowercase = true,
+                    min_token_len = 2,
+                    max_token_len = 64,
+                    scoring = new { type = "bm25" }
+                }
+            };
+            using var index = await http.PutAsJsonAsync($"collections/{Collection}/index", bm25Schema, ct);
+            if (index.StatusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity))
+            {
+                if (index.StatusCode != HttpStatusCode.Conflict) index.EnsureSuccessStatusCode();
+                return;
+            }
+
+            // Qdrant < 1.20 (e.g. v1.16.2 in local Compose) does not support payload scoring:bm25.
+            _state.SupportsServerBm25 = false;
+            var fallbackSchema = new
+            {
+                field_name = "text",
+                field_schema = new
+                {
+                    type = "text",
+                    tokenizer = "word",
+                    lowercase = true,
+                    min_token_len = 2,
+                    max_token_len = 64
+                }
+            };
+            using var fallbackIndex = await http.PutAsJsonAsync($"collections/{Collection}/index", fallbackSchema, ct);
+            if (fallbackIndex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity or HttpStatusCode.NotFound)
+            {
+                DisableTextSearch("Qdrant rejected both the BM25 and the plain full-text index for the 'text' field.");
+                return;
+            }
+            if (fallbackIndex.StatusCode != HttpStatusCode.Conflict) fallbackIndex.EnsureSuccessStatusCode();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+        {
+            DisableTextSearch($"Text index creation failed: {ex.Message}");
+        }
+    }
+
+    private void DisableTextSearch(string reason)
+    {
+        _state.TextSearchDisabled = true;
+        logger.LogWarning(
+            "Hybrid text search is disabled; search degrades to vector-only results. {Reason}",
+            reason);
     }
 
     public async Task<IReadOnlyList<RetrievedChunk>> SearchAsync(string question, AccessScope scope, int limit, CancellationToken ct)
@@ -128,7 +154,7 @@ public sealed class QdrantVectorStore(
         await EnsureCollectionAsync(ct);
         var vector = await embeddings.EmbedAsync(question, isQuery: true, ct);
         var filter = BuildAccessFilter(scope);
-        if (!Retrieval.Hybrid)
+        if (!Retrieval.Hybrid || _state.TextSearchDisabled)
             return await SearchVectorAsync(vector, filter, limit, ct);
 
         // Both candidate sources use the same tenant and ACL predicate. No cross-tenant
@@ -162,7 +188,8 @@ public sealed class QdrantVectorStore(
                 query = new { text = question },
                 @using = "text",
                 limit = (int)requestedLimit,
-                with_payload = new[] { "document_id", "document_name", "text" },
+                // chunk_index is part of the fusion key, so the text branch must request it.
+                with_payload = new[] { "document_id", "document_name", "text", "chunk_index" },
                 with_vector = false,
                 filter = BuildAccessFilter(scope)
             };

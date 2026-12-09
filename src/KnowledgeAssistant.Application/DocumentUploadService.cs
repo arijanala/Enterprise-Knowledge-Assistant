@@ -16,6 +16,9 @@ public sealed class DocumentUploadService(
     IOptions<IngestionOptions> options,
     ILogger<DocumentUploadService> logger)
 {
+    private const string DeletingDuplicate =
+        "A document with the same content is being deleted. Upload it again after the deletion completes.";
+
     public async Task<UploadedDocument> UploadAsync(
         string tenantId,
         string fileName,
@@ -50,8 +53,12 @@ public sealed class DocumentUploadService(
         var length = bufferTuple.Length;
 
         var existing = await documents.FindByContentHashAsync(tenantId, hash, ct);
-        if (existing is not null && existing.State != DocumentState.Deleting)
+        if (existing is not null)
         {
+            // The (tenant, content hash) constraint still owns this hash until the deletion
+            // commits, so a re-upload cannot succeed yet. Say that instead of failing later.
+            if (existing.State == DocumentState.Deleting)
+                throw new ConflictException(DeletingDuplicate);
             RagTelemetry.IngestionDocuments.Add(1, new KeyValuePair<string, object?>("outcome", "duplicate"));
             return new UploadedDocument(existing, false);
         }
@@ -83,8 +90,10 @@ public sealed class DocumentUploadService(
             // Clean up the newly written file; another concurrent upload may have committed the same hash first.
             try { await storage.DeleteAsync(storageKey, CancellationToken.None); } catch { }
             var concurrent = await documents.FindByContentHashAsync(tenantId, hash, ct);
-            if (concurrent is not null && concurrent.State != DocumentState.Deleting)
+            if (concurrent is not null)
             {
+                if (concurrent.State == DocumentState.Deleting)
+                    throw new ConflictException(DeletingDuplicate);
                 RagTelemetry.IngestionDocuments.Add(1, new KeyValuePair<string, object?>("outcome", "duplicate"));
                 return new UploadedDocument(concurrent, false);
             }

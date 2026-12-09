@@ -20,6 +20,7 @@ public sealed class SessionExpiredException() : Exception("The sign-in session e
 public sealed class TokenService(
     IHttpContextAccessor httpContextAccessor,
     IOptionsMonitor<UiOptions> options,
+    IOptionsMonitor<CookieAuthenticationOptions> cookieOptions,
     IHttpClientFactory httpClientFactory,
     IDistributedCache cache,
     ILogger<TokenService> logger)
@@ -58,7 +59,12 @@ public sealed class TokenService(
         if (string.IsNullOrWhiteSpace(initialRefreshToken))
             throw new SessionExpiredException();
 
-        var stripe = RefreshStripes[GetStripeIndex(initialRefreshToken)];
+        // Single-flight per session, not per refresh token. In-flight requests for one session
+        // carry different token state but the same opaque session key in the cookie.
+        var authCookie = cookieOptions.Get(CookieAuthenticationDefaults.AuthenticationScheme);
+        var cookieName = authCookie.Cookie.Name;
+        var sessionKey = string.IsNullOrWhiteSpace(cookieName) ? null : context.Request.Cookies[cookieName];
+        var stripe = RefreshStripes[GetStripeIndex(sessionKey ?? initialRefreshToken)];
         await stripe.WaitAsync(cancellationToken);
         try
         {
@@ -134,7 +140,19 @@ public sealed class TokenService(
             if (!string.IsNullOrWhiteSpace(scope))
                 properties.UpdateTokenValue("scope", scope);
 
-            await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, latestAuth.Principal, properties);
+            // Publish the refreshed tokens under the same session key. A new sign-in creates a
+            // new key, so concurrent requests would keep reusing the old refresh token.
+            properties.IssuedUtc = DateTimeOffset.UtcNow;
+            var ticket = new AuthenticationTicket(
+                latestAuth.Principal, properties, CookieAuthenticationDefaults.AuthenticationScheme);
+            if (!string.IsNullOrWhiteSpace(sessionKey) && authCookie.SessionStore is { } sessionStore)
+            {
+                await sessionStore.RenewAsync(sessionKey, ticket);
+            }
+            else
+            {
+                await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, latestAuth.Principal, properties);
+            }
             return accessToken;
         }
         finally
