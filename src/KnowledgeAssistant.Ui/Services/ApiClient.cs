@@ -11,7 +11,7 @@ public sealed class ApiException(int statusCode, string message) : Exception(mes
     public int StatusCode { get; } = statusCode;
 }
 
-/// <summary>Small typed client for the Knowledge Assistant API, called server-side with the user token.</summary>
+/// <summary>Small typed client for the Aegis Knowledge API, called server-side with the user token.</summary>
 public sealed class ApiClient(HttpClient http, TokenService tokens)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -209,7 +209,7 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
 
         var statusCode = (int)response.StatusCode;
         var message = string.IsNullOrWhiteSpace(response.ReasonPhrase)
-            ? "The Knowledge Assistant API rejected the request."
+            ? "The Aegis Knowledge API rejected the request."
             : response.ReasonPhrase!;
 
         try

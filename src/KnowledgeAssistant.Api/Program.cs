@@ -206,8 +206,8 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI(options =>
     {
         options.RoutePrefix = "swagger";
-        options.SwaggerEndpoint("/openapi/v1.json", "Knowledge Assistant API v1");
-        options.DocumentTitle = "Knowledge Assistant API";
+        options.SwaggerEndpoint("/openapi/v1.json", "Aegis Knowledge API v1");
+        options.DocumentTitle = "Aegis Knowledge API";
     });
 }
 

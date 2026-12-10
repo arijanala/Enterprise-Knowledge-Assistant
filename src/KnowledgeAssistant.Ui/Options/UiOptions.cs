@@ -14,6 +14,6 @@ public sealed class UiOptions
 
     public string ClientId { get; set; } = "knowledge-ui";
 
-    /// <summary>Base URL of the Knowledge Assistant API, called server-side with the user's token.</summary>
+    /// <summary>Base URL of the Aegis Knowledge API, called server-side with the user's token.</summary>
     public string ApiBaseUrl { get; set; } = "http://localhost:5224/";
 }

@@ -1,10 +1,14 @@
-# Enterprise Knowledge Assistant
+# Aegis Knowledge
 
 **Ask a question in plain language. Get an answer grounded in documents your account is allowed to read.**
 
-Enterprise Knowledge Assistant is a .NET 10 reference application for building a secure, tenant-aware
+Aegis Knowledge is a .NET 10 reference application for building a secure, tenant-aware enterprise
 knowledge assistant over internal documents. It combines document ingestion, hybrid retrieval, a
 configurable language model, and a web UI in a locally runnable Docker stack.
+
+**Status:** reference implementation and portfolio project, not a production product.
+
+**Stack:** .NET 10 · ASP.NET Core · Razor Pages · PostgreSQL · Qdrant · Keycloak · TEI/BGE · OpenCode · Docker · OpenTelemetry/Prometheus/Grafana
 
 Imagine a new engineer asking, “How do we rotate the staging signing key?” The answer should come
 from the current runbook, link back to its source, and stay unavailable to people outside the
@@ -37,6 +41,20 @@ system of record, a workflow engine, or human approval. It does not fine-tune a 
 conversation history; history is only bounded context for follow-up questions and a retention-limited
 record for the user. It does not automatically discover or synchronize documents from SharePoint or
 other content systems. Uploads and grants are managed through the UI or API.
+
+## Scope and next steps
+
+This is a reference implementation, not a production product. It deliberately stops at single-region
+Docker Compose, manual tenant onboarding, upload-based ingestion, and the OpenCode CLI as the model
+provider.
+
+**Not included:** SharePoint/Confluence connectors, SCIM provisioning, billing/metering, DLP or PII
+redaction, document versioning, and a live Keycloak directory picker.
+
+**If development continued:** streaming answers, page-level citation links, a live directory picker for
+grants, one connector with incremental sync, and document versioning. Each would also need production
+hardening — HA, backups, secret management, SIEM export, and load testing — before it could be called
+product-ready.
 
 ## Try the complete workflow
 
@@ -401,3 +419,7 @@ This repository is a technical reference and a starting point for an internal kn
 most important lesson is architectural: generation is the easy-to-see part of RAG; reliable
 ingestion, explicit authorization, useful retrieval, and operational discipline are what make the
 answers usable.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
