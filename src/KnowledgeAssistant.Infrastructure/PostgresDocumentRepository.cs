@@ -18,24 +18,62 @@ public sealed class PostgresDocumentRepository(KnowledgeDbContext db, TimeProvid
 {
     public async Task<IReadOnlyList<DocumentRecord>> ListReadableAsync(AccessScope scope, CancellationToken ct)
     {
-        var q = db.Documents.AsNoTracking().Where(d => d.TenantId == scope.TenantId);
-        if (!scope.IsAdministrator)
-        {
-            var users = scope.UserIds.ToArray();
-            var groups = scope.Groups.ToArray();
-            var roles = scope.Roles.ToArray();
-            if (users.Length + groups.Length + roles.Length == 0) return [];
-            q = q.Where(d => db.Grants.Any(g => g.DocumentId == d.Id && g.Permission == PermissionLevel.Read &&
-                (g.PrincipalType == PrincipalType.User && users.Contains(g.PrincipalId) ||
-                 g.PrincipalType == PrincipalType.Group && groups.Contains(g.PrincipalId) ||
-                 g.PrincipalType == PrincipalType.Role && roles.Contains(g.PrincipalId))));
-        }
+        var q = ReadableQuery(scope);
+        if (q is null) return [];
         return await q.OrderByDescending(d => d.CreatedAt).Select(d => Map(d)).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<DocumentRecord>> ListAllAsync(string tenantId, CancellationToken ct) =>
         await db.Documents.AsNoTracking().Where(d => d.TenantId == tenantId)
             .OrderByDescending(d => d.CreatedAt).Select(d => Map(d)).ToListAsync(ct);
+
+    public async Task<DocumentPage> ListReadablePageAsync(
+        AccessScope scope, string? query, bool onlyReady, int skip, int take, CancellationToken ct)
+    {
+        var q = ReadableQuery(scope);
+        if (q is null) return new DocumentPage([], 0);
+        if (onlyReady) q = q.Where(d => d.State == DocumentState.Ready);
+        q = ApplySearch(q, query);
+        var total = await q.CountAsync(ct);
+        var items = await q.OrderByDescending(d => d.CreatedAt)
+            .Skip(skip).Take(take).Select(d => Map(d)).ToListAsync(ct);
+        return new DocumentPage(items, total);
+    }
+
+    public async Task<DocumentPage> ListAllPageAsync(
+        string tenantId, string? query, int skip, int take, CancellationToken ct)
+    {
+        var q = db.Documents.AsNoTracking().Where(d => d.TenantId == tenantId);
+        q = ApplySearch(q, query);
+        var total = await q.CountAsync(ct);
+        var items = await q.OrderByDescending(d => d.CreatedAt)
+            .Skip(skip).Take(take).Select(d => Map(d)).ToListAsync(ct);
+        return new DocumentPage(items, total);
+    }
+
+    private IQueryable<DocumentRow>? ReadableQuery(AccessScope scope)
+    {
+        var q = db.Documents.AsNoTracking().Where(d => d.TenantId == scope.TenantId);
+        if (scope.IsAdministrator) return q;
+
+        var users = scope.UserIds.ToArray();
+        var groups = scope.Groups.ToArray();
+        var roles = scope.Roles.ToArray();
+        if (users.Length + groups.Length + roles.Length == 0) return null;
+        return q.Where(d => db.Grants.Any(g => g.DocumentId == d.Id && g.Permission == PermissionLevel.Read &&
+            (g.PrincipalType == PrincipalType.User && users.Contains(g.PrincipalId) ||
+             g.PrincipalType == PrincipalType.Group && groups.Contains(g.PrincipalId) ||
+             g.PrincipalType == PrincipalType.Role && roles.Contains(g.PrincipalId))));
+    }
+
+    private static IQueryable<DocumentRow> ApplySearch(IQueryable<DocumentRow> q, string? query)
+    {
+        var term = query?.Trim();
+        if (string.IsNullOrEmpty(term)) return q;
+        if (term.Length > 128) term = term[..128];
+        var pattern = $"%{term}%";
+        return q.Where(d => EF.Functions.ILike(d.Name, pattern) || EF.Functions.ILike(d.Department, pattern));
+    }
 
     public async Task<IReadOnlyList<DocumentGrant>> GetGrantsAsync(IEnumerable<Guid> documentIds, CancellationToken ct)
     {

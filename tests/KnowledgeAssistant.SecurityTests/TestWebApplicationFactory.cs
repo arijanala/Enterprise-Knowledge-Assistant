@@ -55,6 +55,9 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
     public FakeVectorWriter VectorWriter { get; } = new();
     public InMemoryDocumentStorage Storage { get; } = new();
     public FakeTextExtractor Extractor { get; } = new();
+    public InMemoryAuditLog Audit { get; } = new();
+    public InMemoryFeedbackStore Feedback { get; } = new();
+    public InMemoryChatHistoryStore ChatHistory { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -71,6 +74,9 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IVectorIndexWriter>();
             services.RemoveAll<IDocumentStorage>();
             services.RemoveAll<IDocumentTextExtractor>();
+            services.RemoveAll<IAuditLog>();
+            services.RemoveAll<IFeedbackStore>();
+            services.RemoveAll<IChatHistoryStore>();
 
             services.AddSingleton<IDocumentRepository>(Repository);
             services.AddSingleton<IVectorSearch>(VectorSearch);
@@ -80,6 +86,9 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
             services.AddSingleton<IVectorIndexWriter>(VectorWriter);
             services.AddSingleton<IDocumentStorage>(Storage);
             services.AddSingleton<IDocumentTextExtractor>(Extractor);
+            services.AddSingleton<IAuditLog>(Audit);
+            services.AddSingleton<IFeedbackStore>(Feedback);
+            services.AddSingleton<IChatHistoryStore>(ChatHistory);
 
             services.AddAuthentication(TestAuthHandler.SchemeName)
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
@@ -177,4 +186,129 @@ public sealed class FakeTextExtractor : IDocumentTextExtractor
 {
     public bool Supports(string fileName) => true;
     public Task<string> ExtractAsync(Stream content, string fileName, CancellationToken ct) => Task.FromResult("Extracted policy text.");
+}
+
+public sealed class InMemoryAuditLog : IAuditLog
+{
+    private readonly List<(string TenantId, AuditEntry Entry)> _entries = [];
+
+    public IReadOnlyList<AuditEntry> Entries
+    {
+        get { lock (_entries) return _entries.Select(x => x.Entry).ToArray(); }
+    }
+
+    public Task RecordAsync(string tenantId, string actorId, string action, string resourceType,
+        string? resourceId, string? detail, string? correlationId, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            _entries.Add((tenantId, new AuditEntry(Guid.NewGuid(), actorId, action, resourceType,
+                resourceId, detail, correlationId, DateTimeOffset.UtcNow)));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<AuditEntry>> ListAsync(string tenantId, int take, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            return Task.FromResult<IReadOnlyList<AuditEntry>>(_entries
+                .Where(x => x.TenantId == tenantId)
+                .Select(x => x.Entry)
+                .OrderByDescending(x => x.CreatedAt)
+                .Take(take)
+                .ToArray());
+        }
+    }
+
+    public Task PurgeAsync(DateTimeOffset olderThan, CancellationToken ct)
+    {
+        lock (_entries) _entries.RemoveAll(x => x.Entry.CreatedAt < olderThan);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class InMemoryFeedbackStore : IFeedbackStore
+{
+    private readonly List<(string TenantId, string UserId, FeedbackEntry Entry)> _entries = [];
+
+    public IReadOnlyList<FeedbackEntry> Entries
+    {
+        get { lock (_entries) return _entries.Select(x => x.Entry).ToArray(); }
+    }
+
+    public Task SaveAsync(string tenantId, string userId, AnswerFeedback feedback, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            _entries.Add((tenantId, userId, new FeedbackEntry(Guid.NewGuid(), userId, feedback.Question,
+                feedback.Answer, feedback.Rating, feedback.Comment, DateTimeOffset.UtcNow)));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<FeedbackEntry>> ListAsync(string tenantId, int take, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            return Task.FromResult<IReadOnlyList<FeedbackEntry>>(_entries
+                .Where(x => x.TenantId == tenantId)
+                .Select(x => x.Entry)
+                .OrderByDescending(x => x.CreatedAt)
+                .Take(take)
+                .ToArray());
+        }
+    }
+
+    public Task PurgeAsync(DateTimeOffset olderThan, CancellationToken ct)
+    {
+        lock (_entries) _entries.RemoveAll(x => x.Entry.CreatedAt < olderThan);
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class InMemoryChatHistoryStore : IChatHistoryStore
+{
+    private readonly List<(string TenantId, string UserId, ChatTurnRecord Entry)> _entries = [];
+
+    public IReadOnlyList<ChatTurnRecord> Entries
+    {
+        get { lock (_entries) return _entries.Select(x => x.Entry).ToArray(); }
+    }
+
+    public Task AppendAsync(string tenantId, string userId, string question, string answer,
+        string outcome, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            _entries.Add((tenantId, userId, new ChatTurnRecord(Guid.NewGuid(), question, answer,
+                outcome, DateTimeOffset.UtcNow)));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<ChatTurnRecord>> ListAsync(string tenantId, string userId, int take, CancellationToken ct)
+    {
+        lock (_entries)
+        {
+            return Task.FromResult<IReadOnlyList<ChatTurnRecord>>(_entries
+                .Where(x => x.TenantId == tenantId && x.UserId == userId)
+                .Select(x => x.Entry)
+                .OrderByDescending(x => x.CreatedAt)
+                .Take(take)
+                .ToArray());
+        }
+    }
+
+    public Task ClearAsync(string tenantId, string userId, CancellationToken ct)
+    {
+        lock (_entries) _entries.RemoveAll(x => x.TenantId == tenantId && x.UserId == userId);
+        return Task.CompletedTask;
+    }
+
+    public Task PurgeAsync(DateTimeOffset olderThan, CancellationToken ct)
+    {
+        lock (_entries) _entries.RemoveAll(x => x.Entry.CreatedAt < olderThan);
+        return Task.CompletedTask;
+    }
 }

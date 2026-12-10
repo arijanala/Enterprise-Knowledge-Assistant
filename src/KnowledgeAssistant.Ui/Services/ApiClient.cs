@@ -16,14 +16,36 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public Task<IReadOnlyList<DocumentDto>> GetDocumentsAsync(CancellationToken cancellationToken = default) =>
-        GetListAsync<DocumentDto>("api/documents", cancellationToken);
+    public Task<PageDto<DocumentDto>> GetDocumentsAsync(
+        string? query, int skip, int take, CancellationToken cancellationToken = default) =>
+        GetPageAsync<DocumentDto>(ListPath("api/documents", query, skip, take), cancellationToken);
 
-    public Task<IReadOnlyList<AdminDocumentDto>> GetAdminDocumentsAsync(CancellationToken cancellationToken = default) =>
-        GetListAsync<AdminDocumentDto>("api/admin/documents", cancellationToken);
+    public Task<PageDto<AdminDocumentDto>> GetAdminDocumentsAsync(
+        string? query, int skip, int take, CancellationToken cancellationToken = default) =>
+        GetPageAsync<AdminDocumentDto>(ListPath("api/admin/documents", query, skip, take), cancellationToken);
 
     public Task<IReadOnlyList<PrincipalDto>> GetPrincipalsAsync(CancellationToken cancellationToken = default) =>
         GetListAsync<PrincipalDto>("api/admin/users", cancellationToken);
+
+    public Task<IReadOnlyList<AuditEntryDto>> GetAuditAsync(int take = 100, CancellationToken cancellationToken = default) =>
+        GetListAsync<AuditEntryDto>($"api/admin/audit?take={take}", cancellationToken);
+
+    public Task<IReadOnlyList<FeedbackEntryDto>> GetFeedbackAsync(int take = 50, CancellationToken cancellationToken = default) =>
+        GetListAsync<FeedbackEntryDto>($"api/admin/feedback?take={take}", cancellationToken);
+
+    public Task<IReadOnlyList<ChatTurnDto>> GetChatHistoryAsync(int take = 20, CancellationToken cancellationToken = default) =>
+        GetListAsync<ChatTurnDto>($"api/chat/history?take={take}", cancellationToken);
+
+    public async Task ClearChatHistoryAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Delete, "api/chat/history", null, cancellationToken);
+    }
+
+    public async Task SendFeedbackAsync(FeedbackRequestDto feedback, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "api/chat/feedback",
+            JsonContent.Create(feedback, options: JsonOptions), cancellationToken);
+    }
 
     public async Task<AskResponse> AskAsync(
         string question,
@@ -107,6 +129,25 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
     {
         using var response = await SendAsync(HttpMethod.Get, path, null, cancellationToken);
         return await response.Content.ReadFromJsonAsync<List<T>>(JsonOptions, cancellationToken) ?? [];
+    }
+
+    private async Task<PageDto<T>> GetPageAsync<T>(string path, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(HttpMethod.Get, path, null, cancellationToken);
+        var items = await response.Content.ReadFromJsonAsync<List<T>>(JsonOptions, cancellationToken) ?? [];
+        var total = response.Headers.TryGetValues("X-Total-Count", out var values) &&
+                    int.TryParse(values.FirstOrDefault(), out var parsed)
+            ? parsed
+            : items.Count;
+        return new PageDto<T>(items, total);
+    }
+
+    private static string ListPath(string path, string? query, int skip, int take)
+    {
+        var parameters = new List<string> { $"skip={Math.Max(0, skip)}", $"take={Math.Clamp(take, 1, 100)}" };
+        if (!string.IsNullOrWhiteSpace(query))
+            parameters.Add("q=" + Uri.EscapeDataString(query.Trim()));
+        return path + "?" + string.Join('&', parameters);
     }
 
     private async Task<HttpResponseMessage> SendAsync(

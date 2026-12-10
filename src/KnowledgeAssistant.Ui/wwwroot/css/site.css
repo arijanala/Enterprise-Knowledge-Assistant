@@ -661,7 +661,9 @@ tbody tr:hover {
 }
 
 input[type="text"],
+input[type="search"],
 input[type="file"],
+select,
 textarea {
     background: var(--surface);
     border: 1px solid #cbd5e1;
@@ -672,11 +674,44 @@ textarea {
 }
 
 input[type="text"]:focus,
+input[type="search"]:focus,
 input[type="file"]:focus,
+select:focus,
 textarea:focus {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.16);
     outline: none;
+}
+
+.search-form {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin: 0;
+}
+
+.search-form input[type="search"] {
+    min-width: 200px;
+    width: auto;
+}
+
+.pager {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    justify-content: flex-end;
+    margin-top: 1rem;
+}
+
+.nowrap {
+    white-space: nowrap;
+}
+
+.feedback-text {
+    max-width: 32ch;
+    overflow-wrap: anywhere;
 }
 
 textarea {
@@ -775,6 +810,49 @@ textarea {
     margin-top: 0.2rem;
 }
 
+.source-list li {
+    margin-bottom: 0.55rem;
+}
+
+.source-snippet {
+    color: var(--muted);
+    font-size: 0.82rem;
+    margin: 0.15rem 0 0;
+}
+
+.feedback-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.6rem;
+}
+
+.feedback-btn {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 0.78rem;
+    padding: 0.25rem 0.65rem;
+}
+
+.feedback-btn:hover:not(:disabled) {
+    border-color: #c7d2fe;
+    color: var(--accent-strong);
+}
+
+.feedback-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.feedback-status {
+    color: var(--success);
+    font-size: 0.78rem;
+}
+
 .chat-form {
     border-top: 1px solid var(--line);
     padding: 1rem 1.35rem 1.2rem;
@@ -844,6 +922,20 @@ textarea {
     margin-top: 0.9rem;
 }
 
+.grant-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-top: 0.5rem;
+}
+
+.grant-row {
+    align-items: center;
+    display: grid;
+    gap: 0.45rem;
+    grid-template-columns: 110px minmax(0, 1fr) auto;
+}
+
 .form-foot {
     align-items: center;
     display: flex;
@@ -904,6 +996,15 @@ textarea {
     }
 
     .upload-form .btn {
+        width: 100%;
+    }
+
+    .grant-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .search-form input[type="search"] {
+        min-width: 0;
         width: 100%;
     }
 }

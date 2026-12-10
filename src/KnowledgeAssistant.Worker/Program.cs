@@ -24,6 +24,7 @@ builder.Services.AddKnowledgeObservability(builder.Configuration, "KnowledgeAssi
 builder.Services.AddKnowledgeHealthChecks(includeLlm: false);
 builder.Services.AddHostedService<IngestionWorker>();
 builder.Services.AddHostedService<OutboxWorker>();
+builder.Services.AddHostedService<RetentionWorker>();
 
 var app = builder.Build();
 

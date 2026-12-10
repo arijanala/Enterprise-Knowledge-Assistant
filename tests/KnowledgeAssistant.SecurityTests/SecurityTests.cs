@@ -247,6 +247,136 @@ public sealed class SecurityTests
         Assert.Contains("3 and 2000", problem.GetProperty("detail").GetString());
     }
 
+    [Fact]
+    public async Task ChatCitationsIncludeSnippetAndChunkIndex()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        factory.VectorSearch.Chunks.Add(new RetrievedChunk(EngineeringDocument, "deployment.md",
+            "Engineering deployment procedure requires a change ticket and a rollback plan.", 0.99, 3));
+        using var client = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        var response = await client.PostAsJsonAsync("/api/chat/ask", new { question = "What is the deployment procedure?" });
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        var source = Assert.Single(body.GetProperty("sources").EnumerateArray());
+        Assert.Equal("deployment.md", source.GetProperty("name").GetString());
+        Assert.Equal(3, source.GetProperty("chunkIndex").GetInt32());
+        Assert.Contains("change ticket", source.GetProperty("snippet").GetString());
+    }
+
+    [Fact]
+    public async Task FeedbackIsRecordedAndAudited()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var client = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        var response = await client.PostAsJsonAsync("/api/chat/feedback", new
+        {
+            question = "What is the deployment procedure?",
+            answer = "Open a change ticket.",
+            rating = "UP",
+            comment = "Clear and short."
+        });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var entry = Assert.Single(factory.Feedback.Entries);
+        Assert.Equal("up", entry.Rating);
+        Assert.Equal("alice", entry.UserId);
+        Assert.Contains(factory.Audit.Entries, e => e.Action == "chat.feedback" && e.ActorId == "alice");
+    }
+
+    [Fact]
+    public async Task InvalidFeedbackRatingIsRejected()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var client = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        var response = await client.PostAsJsonAsync("/api/chat/feedback", new
+        {
+            question = "What is the deployment procedure?",
+            answer = "Open a change ticket.",
+            rating = "meh"
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(factory.Feedback.Entries);
+    }
+
+    [Fact]
+    public async Task ChatHistorySurvivesAndCanBeCleared()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        factory.VectorSearch.Chunks.Add(new RetrievedChunk(EngineeringDocument, "deployment.md",
+            "Engineering deployment procedure.", 0.99));
+        using var client = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        await client.PostAsJsonAsync("/api/chat/ask", new { question = "What is the deployment procedure?" });
+        var history = await client.GetFromJsonAsync<List<ChatHistoryDto>>("/api/chat/history", Json);
+
+        Assert.NotNull(history);
+        Assert.Contains(history!, turn => turn.Question == "What is the deployment procedure?");
+
+        var cleared = await client.DeleteAsync("/api/chat/history");
+        var after = await client.GetFromJsonAsync<List<ChatHistoryDto>>("/api/chat/history", Json);
+
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
+        Assert.Empty(after!);
+    }
+
+    [Fact]
+    public async Task DocumentListingSupportsPagingAndSearch()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var client = factory.Client("admin", "tenant-a", "administrator");
+
+        var paged = await client.GetAsync("/api/documents?take=2");
+        var items = await paged.Content.ReadFromJsonAsync<List<DocumentDto>>(Json);
+        var search = await client.GetAsync("/api/documents?q=deployment");
+
+        Assert.Equal(HttpStatusCode.OK, paged.StatusCode);
+        Assert.Equal("4", Assert.Single(paged.Headers.GetValues("X-Total-Count")));
+        Assert.Equal(2, items!.Count);
+        Assert.Equal("1", Assert.Single(search.Headers.GetValues("X-Total-Count")));
+    }
+
+    [Fact]
+    public async Task UploadWritesAnAuditEvent()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var client = factory.Client("admin", "tenant-a", "administrator");
+        using var content = new MultipartFormDataContent();
+        content.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("new policy")), "file", "new-policy.md");
+
+        var response = await client.PostAsync("/api/documents", content);
+        var events = await client.GetFromJsonAsync<List<AuditDto>>("/api/admin/audit", Json);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Contains(factory.Audit.Entries, e => e.Action == "document.upload" && e.ActorId == "admin");
+        Assert.NotNull(events);
+        Assert.Contains(events!, e => e.Action == "document.upload");
+    }
+
+    [Fact]
+    public async Task PreviewIsAclProtectedAndInline()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await SeedAsync(factory);
+        using var alice = factory.Client("alice", "tenant-a", "employee", "engineering");
+
+        var allowed = await alice.GetAsync($"/api/documents/{EngineeringDocument}/preview");
+        var denied = await alice.GetAsync($"/api/documents/{HrDocument}/preview");
+
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.Null(allowed.Content.Headers.ContentDisposition);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+    }
+
     private static async Task SeedAsync(TestWebApplicationFactory factory)
     {
         var now = DateTimeOffset.UtcNow;
@@ -285,4 +415,6 @@ public sealed class SecurityTests
     private sealed record AskDto(string Answer, List<SourceDto> Sources, string Outcome);
     private sealed record SourceDto(Guid DocumentId, string Name);
     private sealed record PrincipalDto(string PrincipalType, string PrincipalId, int GrantCount);
+    private sealed record ChatHistoryDto(Guid Id, string Question, string Answer, string Outcome);
+    private sealed record AuditDto(Guid Id, string ActorId, string Action, string ResourceType);
 }

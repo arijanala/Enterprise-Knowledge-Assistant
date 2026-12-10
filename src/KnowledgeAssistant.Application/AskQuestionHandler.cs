@@ -29,6 +29,15 @@ public sealed class AskQuestionHandler(
     private static string Truncate(string value, int maxChars) =>
         value.Length <= maxChars ? value : value[..maxChars];
 
+    /// <summary>Short, whitespace-normalized evidence excerpt used for passage-level citations.</summary>
+    private static string BuildSnippet(string text, int maxChars = 320)
+    {
+        var collapsed = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (collapsed.Length <= maxChars) return collapsed;
+        var cut = collapsed.LastIndexOf(' ', maxChars);
+        return string.Concat(cut > 0 ? collapsed.AsSpan(0, cut) : collapsed.AsSpan(0, maxChars), "…");
+    }
+
     /// <summary>
     /// Bounds caller-supplied history before it reaches the model. The limits are enforced here
     /// rather than in the endpoint so every caller (API, evaluation) sees the same rules.
@@ -160,9 +169,14 @@ public sealed class AskQuestionHandler(
             RagTelemetry.GenerationDuration.Record(Stopwatch.GetElapsedTime(generationStarted).TotalSeconds);
             RagTelemetry.RetrievedChunks.Record(authorized.Count);
 
+            // One citation per authorized passage, with an excerpt and chunk index so the UI can
+            // show the evidence that grounded the answer rather than only a document name.
             var sources = authorized
-                .Select(c => new SourceReference(c.DocumentId, records[c.DocumentId].Name))
-                .DistinctBy(s => s.DocumentId)
+                .Select(c => new SourceReference(
+                    c.DocumentId,
+                    records[c.DocumentId].Name,
+                    BuildSnippet(c.Text),
+                    c.ChunkIndex))
                 .ToArray();
 
             RagTelemetry.Requests.Add(1, new KeyValuePair<string, object?>("outcome", "answered"));

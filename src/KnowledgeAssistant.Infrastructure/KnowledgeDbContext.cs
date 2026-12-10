@@ -9,6 +9,9 @@ public sealed class KnowledgeDbContext(DbContextOptions<KnowledgeDbContext> opti
     public DbSet<DocumentRow> Documents => Set<DocumentRow>();
     public DbSet<GrantRow> Grants => Set<GrantRow>();
     public DbSet<OutboxRow> Outbox => Set<OutboxRow>();
+    public DbSet<AuditEventRow> AuditEvents => Set<AuditEventRow>();
+    public DbSet<AnswerFeedbackRow> AnswerFeedback => Set<AnswerFeedbackRow>();
+    public DbSet<ChatMessageRow> ChatMessages => Set<ChatMessageRow>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -48,6 +51,48 @@ public sealed class KnowledgeDbContext(DbContextOptions<KnowledgeDbContext> opti
             e.Property(x => x.Payload).HasColumnType("text").IsRequired();
             e.Property(x => x.LastError).HasMaxLength(1024);
             e.HasIndex(x => new { x.ProcessedAt, x.NextAttemptAt });
+        });
+
+        b.Entity<AuditEventRow>(e =>
+        {
+            e.ToTable("audit_events");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.TenantId).HasMaxLength(128).IsRequired();
+            e.Property(x => x.ActorId).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Action).HasMaxLength(64).IsRequired();
+            e.Property(x => x.ResourceType).HasMaxLength(32).IsRequired();
+            e.Property(x => x.ResourceId).HasMaxLength(256);
+            e.Property(x => x.Detail).HasMaxLength(1024);
+            e.Property(x => x.CorrelationId).HasMaxLength(64);
+            e.HasIndex(x => new { x.TenantId, x.CreatedAt });
+            e.HasIndex(x => x.CreatedAt);
+        });
+
+        b.Entity<AnswerFeedbackRow>(e =>
+        {
+            e.ToTable("answer_feedback");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.TenantId).HasMaxLength(128).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Question).HasMaxLength(2000).IsRequired();
+            e.Property(x => x.Answer).HasColumnType("text").IsRequired();
+            e.Property(x => x.Rating).HasMaxLength(8).IsRequired();
+            e.Property(x => x.Comment).HasMaxLength(1000);
+            e.HasIndex(x => new { x.TenantId, x.CreatedAt });
+            e.HasIndex(x => x.CreatedAt);
+        });
+
+        b.Entity<ChatMessageRow>(e =>
+        {
+            e.ToTable("chat_messages");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.TenantId).HasMaxLength(128).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Question).HasMaxLength(2000).IsRequired();
+            e.Property(x => x.Answer).HasColumnType("text").IsRequired();
+            e.Property(x => x.Outcome).HasMaxLength(32).IsRequired();
+            e.HasIndex(x => new { x.TenantId, x.UserId, x.CreatedAt });
+            e.HasIndex(x => x.CreatedAt);
         });
     }
 }
@@ -89,4 +134,40 @@ public sealed class OutboxRow
     public DateTimeOffset NextAttemptAt { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
     public string? LastError { get; set; }
+}
+
+public sealed class AuditEventRow
+{
+    public Guid Id { get; set; }
+    public string TenantId { get; set; } = "";
+    public string ActorId { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string ResourceType { get; set; } = "";
+    public string? ResourceId { get; set; }
+    public string? Detail { get; set; }
+    public string? CorrelationId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class AnswerFeedbackRow
+{
+    public Guid Id { get; set; }
+    public string TenantId { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public string Rating { get; set; } = "";
+    public string? Comment { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
+public sealed class ChatMessageRow
+{
+    public Guid Id { get; set; }
+    public string TenantId { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public string Outcome { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
 }

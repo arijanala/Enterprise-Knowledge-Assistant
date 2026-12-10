@@ -8,7 +8,8 @@ Browser ──cookie──> UI (Razor Pages)
                        └──Bearer JWT──> API (ASP.NET Core)
                                           │  auth, tenant scope, endpoints, rate limits
                                           │
-                                          ├──> PostgreSQL  (authoritative: documents, grants, outbox, ingestion state)
+                                          ├──> PostgreSQL  (authoritative: documents, grants, outbox, ingestion,
+                                          │                 audit, feedback, chat history)
                                           ├──> Qdrant      (filtered vector index of chunk payloads)
                                           ├──> TEI/BGE     (embeddings)
                                           └──> OpenCode    (configurable free/local LLM)
@@ -55,7 +56,8 @@ that can be rebuilt from PostgreSQL and the stored originals.
    follow-up references in the retrieval query and the `rag-v3` prompt; it never authorizes access
    or substitutes for evidence.
 7. Generate an answer from permitted passages only.
-8. Return the answer and deduplicated sources. No evidence yields a fixed abstention.
+8. Return the answer and one citation per authorized passage, with a short excerpt and chunk index.
+   No evidence yields a fixed abstention.
 9. Dependency failures return safe Problem Details plus a correlation/trace ID.
 
 The ACL recheck in step 5 is what makes revocation immediately effective: even if a Qdrant payload
@@ -97,6 +99,19 @@ Qdrant collection `knowledge-chunks`, 384 dimensions, cosine distance. Payload f
 `embedding_model`, `acl_user_ids`, `acl_group_ids`, `acl_role_ids`, `indexed_at`.
 
 The collection and keyword payload indexes are bootstrapped at startup by `VectorStoreInitializer`.
+
+## Operational records
+
+PostgreSQL also holds three append-only operational tables used by the UI:
+
+| Table | Purpose | Retention |
+| --- | --- | --- |
+| `audit_events` | Uploads, deletes, reindex, ACL changes, chat requests, feedback and history clears. | `Retention:AuditDays` |
+| `answer_feedback` | Helpful/not-helpful rating, optional comment, and the answer it refers to. | `Retention:FeedbackDays` |
+| `chat_messages` | Per-user turns restored by the chat page. | `Retention:ChatDays` |
+
+The worker's `RetentionWorker` purges these rows; a user can clear their own chat history through the
+API or UI. None of these tables is consulted during retrieval or authorization.
 
 ## Observability
 

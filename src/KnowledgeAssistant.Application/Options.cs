@@ -104,3 +104,16 @@ public sealed class WorkerOptions
     public int OutboxMaxAttempts { get; set; } = 10;
     public string MetricsUrl { get; set; } = "http://localhost:5225";
 }
+
+/// <summary>
+/// Data-retention windows for operational records. 0 disables purging for that record type;
+/// document storage is owned by the document lifecycle and is never removed by this worker.
+/// </summary>
+public sealed class RetentionOptions
+{
+    public const string SectionName = "Retention";
+    public int AuditDays { get; set; } = 365;
+    public int ChatDays { get; set; } = 30;
+    public int FeedbackDays { get; set; } = 365;
+    public int PurgeIntervalMinutes { get; set; } = 60;
+}

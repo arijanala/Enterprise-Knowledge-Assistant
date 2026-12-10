@@ -50,6 +50,21 @@ dotnet ef database update --project src/KnowledgeAssistant.Infrastructure `
 `Database:AutoMigrate=true` applies migrations at startup for disposable environments only. CI runs
 `dotnet ef migrations has-pending-model-changes` to catch model drift.
 
+## Retention
+
+The worker runs `RetentionWorker` on `Retention:PurgeIntervalMinutes` and deletes operational rows
+older than their window:
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `Retention:AuditDays` | 365 | `audit_events` |
+| `Retention:FeedbackDays` | 365 | `answer_feedback` |
+| `Retention:ChatDays` | 30 | `chat_messages` |
+
+A value of `0` disables that purge. Document storage is not touched by this worker; deleting a
+document is an explicit administrator action. Adjust the windows to match your records-retention and
+privacy policy, and make sure the worker has the same `Retention` configuration as the API.
+
 ## Running the hosts
 
 The default `run.ps1` runs everything in containers. For host development:
@@ -130,13 +145,14 @@ The dashboard covers RAG requests by outcome, end-to-end latency p95, ACL rechec
 failed ingestions, ingestion/outbox throughput, generation/retrieval/embedding latency, authorized
 chunks, and HTTP status/latency.
 
-Suggested alerts:
+Committed alert rules live in `infrastructure/prometheus/alerts.yml` and are loaded by the Compose
+Prometheus service. They cover API/worker scrape failures, RAG error rate and p95 latency, ACL
+recheck rejections, ingestion failures and outbox failures. Tune the thresholds to the tenant SLO and
+route them to the on-call system; the file is a starting point, not a paging policy.
 
-- `rag.security_rejections` rising unexpectedly (possible stale ACL sync or attack).
-- Ingestion failure rate above a small threshold for 15 minutes.
-- Outbox failures sustained for 10 minutes (Qdrant sync is behind).
-- Readiness failing for any dependency.
-- RAG p95 latency or generation p95 latency above the tenant SLO.
+CI also builds the API, UI and worker images and scans them with Trivy for critical and high
+vulnerabilities on every push. Tag pushes (`v*`) publish the three images to GHCR; pull requests
+never push.
 
 ## Resilience
 

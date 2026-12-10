@@ -15,16 +15,53 @@
     </div>
 </section>
 
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="alert alert-error" role="alert">@Model.ErrorMessage</div>
+}
+
+<div id="chat-seed" hidden data-history="@Model.HistorySeedJson"></div>
+
 <div class="chat-layout">
     <section class="card chat-card">
         <div class="chat-log" id="chat-log" aria-live="polite">
-            <div class="message message-assistant">
-                <div class="message-role">Assistant</div>
-                <div class="message-body">
-                    Ask about a policy, procedure or manual you can access. I will cite the documents
-                    used for the answer.
+            @if (Model.Recent.Count == 0)
+            {
+                <div class="message message-assistant">
+                    <div class="message-role">Assistant</div>
+                    <div class="message-body">
+                        Ask about a policy, procedure or manual you can access. I will cite the passages
+                        used for the answer.
+                    </div>
                 </div>
-            </div>
+            }
+            else
+            {
+                @foreach (var turn in Model.Recent)
+                {
+                    var answered = turn.Outcome == "answered";
+                    <div class="message message-user">
+                        <div class="message-role">You</div>
+                        <div class="message-body">@turn.Question</div>
+                    </div>
+                    <div class="message message-assistant @(answered ? null : "message-notice")"
+                         data-question="@turn.Question" data-answer="@turn.Answer">
+                        <div class="message-role">Assistant</div>
+                        <div class="message-body">@turn.Answer</div>
+                        <span class="badge @(answered ? "badge-ready" : "badge-pending")">
+                            @(answered ? "answered" : turn.Outcome.Replace('_', ' '))
+                        </span>
+                        @if (answered)
+                        {
+                            <div class="feedback-actions" data-feedback>
+                                <button type="button" class="feedback-btn" data-rating="up" aria-label="Mark this answer helpful">👍 Helpful</button>
+                                <button type="button" class="feedback-btn" data-rating="down" aria-label="Mark this answer not helpful">👎 Not helpful</button>
+                                <span class="feedback-status" aria-live="polite"></span>
+                            </div>
+                        }
+                    </div>
+                }
+            }
         </div>
 
         <form id="chat-form" method="post" asp-page-handler="Ask" class="chat-form">
@@ -47,6 +84,16 @@
                 <button type="button" class="question-chip" data-question="What is the travel approval process?">What is the travel approval process?</button>
                 <button type="button" class="question-chip" data-question="How do I report a security incident?">How do I report a security incident?</button>
             </div>
+        </div>
+        <div class="card card-muted">
+            <h2>Your conversation</h2>
+            <p class="muted small">
+                The last @ChatModel.RestoredMessageCount turns are saved to your account so a reload
+                keeps the thread. Chat history is retained according to the tenant retention policy.
+            </p>
+            <form method="post" asp-page-handler="ClearHistory" data-confirm="Clear your saved conversation history?">
+                <button type="submit" class="btn btn-quiet btn-small">Clear history</button>
+            </form>
         </div>
         <div class="card card-muted">
             <h2>How it works</h2>

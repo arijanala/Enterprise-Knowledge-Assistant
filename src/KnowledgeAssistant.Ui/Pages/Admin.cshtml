@@ -22,6 +22,25 @@
     <div class="alert alert-error" role="alert">@Model.ErrorMessage</div>
 }
 
+<datalist id="grant-user-options">
+    @foreach (var principal in Model.Principals.Where(p => p.PrincipalType == "User"))
+    {
+        <option value="@principal.PrincipalId"></option>
+    }
+</datalist>
+<datalist id="grant-group-options">
+    @foreach (var principal in Model.Principals.Where(p => p.PrincipalType == "Group"))
+    {
+        <option value="@principal.PrincipalId"></option>
+    }
+</datalist>
+<datalist id="grant-role-options">
+    @foreach (var principal in Model.Principals.Where(p => p.PrincipalType == "Role"))
+    {
+        <option value="@principal.PrincipalId"></option>
+    }
+</datalist>
+
 <section class="card">
     <div class="section-heading">
         <div>
@@ -65,12 +84,22 @@
             <h2>All documents</h2>
             <p class="muted">Including pending and failed ingestion, visible to administrators only.</p>
         </div>
+        <form method="get" class="search-form" role="search">
+            <label class="sr-only" for="admin-document-search">Search documents</label>
+            <input type="search" id="admin-document-search" name="q" value="@Model.Query"
+                   placeholder="Search name or department" maxlength="100" />
+            <button type="submit" class="btn btn-quiet btn-small">Search</button>
+            @if (!string.IsNullOrWhiteSpace(Model.Query))
+            {
+                <a class="btn btn-small btn-quiet" asp-page="/Admin">Clear</a>
+            }
+        </form>
     </div>
 
     @if (Model.Documents.Count == 0)
     {
         <div class="card empty">
-            <p>No documents in this tenant yet.</p>
+            <p>No documents in this tenant@(string.IsNullOrWhiteSpace(Model.Query) ? "" : $" match '{Model.Query}'").</p>
             <a class="btn btn-primary" asp-page="/Documents">Upload the first document</a>
         </div>
     }
@@ -89,6 +118,8 @@
                     </div>
                     <div class="row-actions">
                         <span class="badge badge-@document.State.ToLowerInvariant()">@document.State</span>
+                        <a class="btn btn-small btn-quiet" asp-page="/Documents" asp-page-handler="Preview" asp-route-id="@document.Id"
+                           target="_blank" rel="noopener">Preview</a>
                         <a class="btn btn-small btn-quiet" asp-page="/Documents" asp-page-handler="Download" asp-route-id="@document.Id">Download</a>
                     </div>
                 </header>
@@ -112,14 +143,21 @@
                     }
                 </div>
 
-                <form method="post" asp-page-handler="Permissions" class="grant-form">
+                <form method="post" asp-page-handler="Permissions" class="grant-form" data-grant-editor>
                     <input type="hidden" name="id" value="@document.Id" />
                     <label for="grants-@document.Id">Access grants</label>
-                    <textarea id="grants-@document.Id" name="grants" rows="3"
+                    <textarea id="grants-@document.Id" name="grants" data-grants-source rows="3"
                               placeholder="Group:engineering&#10;User:11111111-1111-1111-1111-111111111111&#10;Role:employee">@AdminModel.FormatGrants(document.Grants)</textarea>
+                    <div class="grant-rows" data-grant-rows></div>
                     <div class="form-foot">
-                        <span class="muted small">One grant per line: <code>User:&lt;id&gt;</code>, <code>Group:&lt;name&gt;</code> or <code>Role:&lt;name&gt;</code>. Leave empty to revoke all.</span>
-                        <button type="submit" class="btn btn-primary btn-small">Save access</button>
+                        <span class="muted small">
+                            Pick a type and principal, or type a line yourself. User grants need the
+                            Keycloak <code>sub</code> UUID. Leave empty to revoke all.
+                        </span>
+                        <div class="row-actions">
+                            <button type="button" class="btn btn-small btn-quiet" data-add-grant>Add grant</button>
+                            <button type="submit" class="btn btn-primary btn-small">Save access</button>
+                        </div>
                     </div>
                 </form>
 
@@ -134,5 +172,118 @@
                 </div>
             </article>
         }
+
+        @if (Model.HasPrevious || Model.HasNext)
+        {
+            <nav class="pager" aria-label="Document pages">
+                <span class="muted small">
+                    Showing @(Model.Skip + 1)–@(Model.Skip + Model.Documents.Count) of @Model.TotalCount
+                </span>
+                @if (Model.HasPrevious)
+                {
+                    <a class="btn btn-small btn-quiet" asp-page="/Admin" asp-route-q="@Model.Query"
+                       asp-route-skip="@Model.PreviousSkip">Previous</a>
+                }
+                @if (Model.HasNext)
+                {
+                    <a class="btn btn-small btn-quiet" asp-page="/Admin" asp-route-q="@Model.Query"
+                       asp-route-skip="@Model.NextSkip">Next</a>
+                }
+            </nav>
+        }
     }
 </section>
+
+<section class="card">
+    <div class="section-heading">
+        <div>
+            <h2>Answer feedback</h2>
+            <p class="muted">Helpful signals from this tenant, newest first.</p>
+        </div>
+    </div>
+    @if (Model.Feedback.Count == 0)
+    {
+        <p class="muted">No feedback yet.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>When</th>
+                        <th>Rating</th>
+                        <th>Question</th>
+                        <th>Comment</th>
+                        <th>User</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var entry in Model.Feedback)
+                    {
+                        <tr>
+                            <td class="nowrap">@entry.CreatedAt.ToLocalTime().ToString("g")</td>
+                            <td>
+                                <span class="badge @(entry.Rating == "up" ? "badge-ready" : "badge-failed")">@entry.Rating</span>
+                            </td>
+                            <td class="feedback-text">@entry.Question</td>
+                            <td class="feedback-text">@(string.IsNullOrWhiteSpace(entry.Comment) ? "—" : entry.Comment)</td>
+                            <td><code>@entry.UserId</code></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+<section class="card">
+    <div class="section-heading">
+        <div>
+            <h2>Audit trail</h2>
+            <p class="muted">Document lifecycle, ACL changes and chat activity. Details carry identifiers only.</p>
+        </div>
+    </div>
+    @if (Model.Audit.Count == 0)
+    {
+        <p class="muted">No audit events yet.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>When</th>
+                        <th>Actor</th>
+                        <th>Action</th>
+                        <th>Resource</th>
+                        <th>Detail</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var entry in Model.Audit)
+                    {
+                        <tr>
+                            <td class="nowrap">@entry.CreatedAt.ToLocalTime().ToString("g")</td>
+                            <td><code>@entry.ActorId</code></td>
+                            <td><span class="badge badge-tenant">@entry.Action</span></td>
+                            <td>
+                                @entry.ResourceType
+                                @if (!string.IsNullOrWhiteSpace(entry.ResourceId))
+                                {
+                                    <div class="muted small"><code>@entry.ResourceId</code></div>
+                                }
+                            </td>
+                            <td class="muted small">@(entry.Detail ?? "—")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@section Scripts {
+    <script src="~/js/grants.js" asp-append-version="true"></script>
+}

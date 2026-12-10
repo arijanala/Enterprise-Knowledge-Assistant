@@ -25,14 +25,15 @@
     <section class="card">
         <div class="section-heading">
             <div>
-                <h2>Upload a document</h2>
-                <p class="muted">PDF, DOCX, TXT or Markdown up to 25 MB. Ingestion runs asynchronously.</p>
+                <h2>Upload documents</h2>
+                <p class="muted">PDF, DOCX, TXT or Markdown up to 25 MB each. Ingestion runs asynchronously.</p>
             </div>
         </div>
         <form method="post" asp-page-handler="Upload" enctype="multipart/form-data" class="upload-form">
             <div class="field">
-                <label for="file">File</label>
-                <input type="file" id="file" name="file" accept=".pdf,.docx,.txt,.md" required />
+                <label for="files">Files</label>
+                <input type="file" id="files" name="files" accept=".pdf,.docx,.txt,.md" multiple required />
+                <span class="muted small">Select up to @DocumentsModel.MaxUploadBatch files.</span>
             </div>
             <div class="field">
                 <label for="department">Department</label>
@@ -47,14 +48,33 @@
     <div class="section-heading">
         <div>
             <h2>Readable corpus</h2>
-            <p class="muted">@Model.Documents.Count document(s)</p>
+            <p class="muted">
+                @Model.TotalCount document(s)@(string.IsNullOrWhiteSpace(Model.Query) ? "" : $" matching '{Model.Query}'")
+            </p>
         </div>
+        <form method="get" class="search-form" role="search">
+            <label class="sr-only" for="document-search">Search documents</label>
+            <input type="search" id="document-search" name="q" value="@Model.Query"
+                   placeholder="Search name or department" maxlength="100" />
+            <button type="submit" class="btn btn-quiet btn-small">Search</button>
+            @if (!string.IsNullOrWhiteSpace(Model.Query))
+            {
+                <a class="btn btn-small btn-quiet" asp-page="/Documents">Clear</a>
+            }
+        </form>
     </div>
 
     @if (Model.Documents.Count == 0)
     {
         <div class="empty">
-            <p>No readable documents yet.</p>
+            @if (!string.IsNullOrWhiteSpace(Model.Query))
+            {
+                <p>No readable documents match '@Model.Query'.</p>
+            }
+            else
+            {
+                <p>No readable documents yet.</p>
+            }
             @if (Model.IsAdministrator)
             {
                 <p class="muted">Upload a file above, then grant access from the admin console.</p>
@@ -99,6 +119,8 @@
                             <td>@(document.UpdatedAt?.ToLocalTime().ToString("g") ?? "—")</td>
                             <td>
                                 <div class="row-actions">
+                                    <a class="btn btn-small btn-quiet" asp-page-handler="Preview" asp-route-id="@document.Id"
+                                       target="_blank" rel="noopener">Preview</a>
                                     <a class="btn btn-small btn-quiet" asp-page-handler="Download" asp-route-id="@document.Id">Download</a>
                                     @if (Model.IsAdministrator)
                                     {
@@ -121,6 +143,25 @@
                 </tbody>
             </table>
         </div>
+
+        @if (Model.HasPrevious || Model.HasNext)
+        {
+            <nav class="pager" aria-label="Document pages">
+                <span class="muted small">
+                    Showing @(Model.Skip + 1)–@(Model.Skip + Model.Documents.Count) of @Model.TotalCount
+                </span>
+                @if (Model.HasPrevious)
+                {
+                    <a class="btn btn-small btn-quiet" asp-page="/Documents" asp-route-q="@Model.Query"
+                       asp-route-skip="@Model.PreviousSkip">Previous</a>
+                }
+                @if (Model.HasNext)
+                {
+                    <a class="btn btn-small btn-quiet" asp-page="/Documents" asp-route-q="@Model.Query"
+                       asp-route-skip="@Model.NextSkip">Next</a>
+                }
+            </nav>
+        }
     }
 </section>
 

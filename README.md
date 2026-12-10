@@ -33,9 +33,10 @@ traceable answer. A few good starting points:
 
 It is a good fit when answers should be grounded in a curated document set, citations are useful,
 and the organization can express access as users, groups, or roles. It is not a replacement for a
-system of record, a workflow engine, or human approval. It does not fine-tune a model, learn from
-chat history, or automatically discover and synchronize documents from SharePoint or other content
-systems. Uploads and grants are managed through the UI or API.
+system of record, a workflow engine, or human approval. It does not fine-tune a model or learn from
+conversation history; history is only bounded context for follow-up questions and a retention-limited
+record for the user. It does not automatically discover or synchronize documents from SharePoint or
+other content systems. Uploads and grants are managed through the UI or API.
 
 ## Try the complete workflow
 
@@ -78,9 +79,9 @@ Keycloak subject IDs are shown because user-specific grants must use the subject
 
 ### 3. Add a document and choose who can read it
 
-As `admin`, open **Documents** and upload a PDF, DOCX, TXT, or Markdown file. The document appears in
-the admin view while it moves through `Pending` and `Processing`; after ingestion it becomes
-`Ready`. The worker extracts its text, splits it into overlapping chunks, requests an embedding for
+As `admin`, open **Documents** and upload one or more PDF, DOCX, TXT, or Markdown files (up to ten at
+a time). Each document appears in the admin view while it moves through `Pending` and `Processing`;
+after ingestion it becomes `Ready`. The worker extracts its text, splits it into overlapping chunks, requests an embedding for
 each chunk, and indexes the chunks in Qdrant.
 
 Open **Admin** to grant read access. For example, grant the `engineering` group access to a runbook.
@@ -92,8 +93,10 @@ administrators can manage documents throughout their own tenant.
 
 Sign out, sign in as `alice`, and open **Chat**. Ask a specific question that the uploaded file can
 answer, such as “What steps does the runbook recommend when the payment queue backs up?” The UI
-shows the answer outcome and clickable source documents. If no permitted passage supports an answer,
-the system abstains rather than inventing a citation.
+shows the answer outcome, the cited passage excerpts with clickable source documents, and
+helpful/not-helpful controls. The thread is saved per user and restored on reload; **Clear history**
+removes it. If no permitted passage supports an answer, the system abstains rather than inventing a
+citation.
 
 Now sign in as `bob`. The same document should not be available unless the administrator also grants
 it to Bob or to a group/role he belongs to. Repeat with `tenant-b-alice` to see tenant isolation:
@@ -121,10 +124,12 @@ That separation is the central design choice.
    current document state and grants before any passage is sent to the model. A stale Qdrant ACL
    cannot authorize access.
 5. The model receives the question and permitted passages as untrusted evidence. Its answer returns
-   with source references. The model runner has its tools disabled for this answer-generation path.
+   with one citation per passage, including a short excerpt and chunk index. The model runner has its
+   tools disabled for this answer-generation path.
 6. Follow-up questions may carry the last few answered turns as bounded history
    (`Retrieval:ConversationMaxTurns`, `Retrieval:ConversationMaxChars`). History helps resolve
-   references such as “that policy”; it is never treated as evidence.
+   references such as “that policy”; it is never treated as evidence. Turns are also persisted for the
+   signed-in user so a reload restores the thread, and are purged by `Retention:ChatDays`.
 
 Retrieval quality still depends on the source material, chunking, query, embedding model, and chosen
 language model. Citations show which documents informed an answer; they do not prove that the answer
@@ -288,21 +293,29 @@ to the `engineering` group should not be provided to a member of `hr`.
 | `GET` | `/health/live` | Anonymous liveness probe. |
 | `GET` | `/health/ready` | Anonymous readiness probe. |
 | `GET` | `/metrics` | Anonymous; restrict access at the ingress in production. |
-| `GET` | `/api/documents` | Employee or administrator. |
+| `GET` | `/api/documents?q=&skip=&take=` | Employee or administrator; paged and searchable. |
 | `GET` | `/api/documents/{id}` | Employee or administrator with document access. |
 | `GET` | `/api/documents/{id}/download` | Employee or administrator with document access. |
+| `GET` | `/api/documents/{id}/preview` | Employee or administrator; inline bytes for browser preview. |
 | `POST` | `/api/documents` | Administrator; multipart fields `file` and `department`. |
 | `DELETE` | `/api/documents/{id}` | Administrator. |
 | `POST` | `/api/chat/ask` | Employee or administrator. |
-| `GET` | `/api/admin/documents` | Administrator; current tenant only. |
+| `POST` | `/api/chat/feedback` | Employee or administrator; `rating` is `up` or `down`. |
+| `GET` | `/api/chat/history?take=` | Employee or administrator; own persisted turns. |
+| `DELETE` | `/api/chat/history` | Employee or administrator; clears own persisted turns. |
+| `GET` | `/api/admin/documents?q=&skip=&take=` | Administrator; current tenant only. |
 | `GET` | `/api/admin/documents/{id}/permissions` | Administrator. |
 | `PUT` | `/api/admin/documents/{id}/permissions` | Administrator. |
 | `POST` | `/api/admin/documents/{id}/reindex` | Administrator. |
 | `GET` | `/api/admin/users` | Administrator; lists principals referenced by grants. |
+| `GET` | `/api/admin/audit?take=` | Administrator; tenant-scoped audit events. |
+| `GET` | `/api/admin/feedback?take=` | Administrator; tenant feedback review. |
 
-The `/api/admin/users` route is not a Keycloak user directory. Keycloak is the identity source of
-truth; this endpoint helps administrators see ACL principals currently used in this tenant. Grant
-individual users by their Keycloak `sub` UUID, not their username.
+Paged list endpoints return the page size and unpaged match count in `X-Page-Size` and
+`X-Total-Count` headers. The `/api/admin/users` route is not a Keycloak user directory. Keycloak is
+the identity source of truth; this endpoint helps administrators see ACL principals currently used
+in this tenant. Grant individual users by their Keycloak `sub` UUID, not their username; the admin
+console's grant editor offers type-aware suggestion lists for principals already in use.
 
 ## Security and reliability
 
@@ -320,6 +333,9 @@ individual users by their Keycloak `sub` UUID, not their username.
   Chat and upload have per-tenant/subject rate limits.
 - ACL updates and deletes synchronize through a PostgreSQL transactional outbox with leases and
   retries. Worker ingestion claims are durable and recover stale processing leases.
+- Document lifecycle, ACL and chat actions append tenant-scoped audit events, visible in the admin
+  console. Audit, feedback and chat history are stored in PostgreSQL with configurable retention
+  (`Retention`), purged by the worker; details never include document or answer text.
 
 The defaults, imported realm, and local password-grant examples are for development. Before handling
 confidential information, use HTTPS and a secret manager, restrict operational endpoints, configure
@@ -342,6 +358,7 @@ Protection keys across UI replicas, and run migrations as a controlled deploymen
 | `Qdrant` | Base URL, collection, vector size, and optional API key. |
 | `Embedding` | TEI URL, model, dimensions, and query instruction prefix. |
 | `Worker` | Poll interval, ingestion/outbox batch settings, and metrics URL. |
+| `Retention` | Audit, feedback and chat-history retention days, plus the purge interval. |
 | `Telemetry` / `Serilog` | Trace sampling, optional OTLP endpoint, structured log levels. |
 | `Ui` | UI Keycloak authority, client, metadata address, and API base URL. |
 | `Cache:RedisConfiguration` | Shared ticket and UI cache connection; required in Production. |
@@ -370,7 +387,7 @@ dotnet test EnterpriseKnowledgeAssistant.sln -c Release
 | --- | --- |
 | `KnowledgeAssistant.UnitTests` | ACL rules, chunking, prompts, metrics, management behavior, hybrid retrieval, and UI grant parsing. |
 | `KnowledgeAssistant.IntegrationTests` | Upload → claim → ingest, failure/requeue, dedupe, deletion, storage, extraction, and outbox dispatch. |
-| `KnowledgeAssistant.SecurityTests` | API tenant isolation, ACL enforcement/revocation, admin routes, identity bypass attempts, and download access. |
+| `KnowledgeAssistant.SecurityTests` | API tenant isolation, ACL enforcement/revocation, admin routes, identity bypass attempts, download/preview access, citations, feedback, audit and chat history. |
 | `KnowledgeAssistant.EvaluationTests` | Deterministic retrieval/answer evaluation and security gate. |
 
 ## Further reading

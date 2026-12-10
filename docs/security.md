@@ -44,6 +44,25 @@ authorization control.
 No document text, prompt, answer, token, or provider credential is logged. Logs carry identifiers,
 status codes, durations and trace/correlation IDs.
 
+The operational store is separate from logs. Answer feedback and the user's own recent chat turns are
+stored in PostgreSQL so the UI can restore a thread and administrators can review quality signals.
+Both are tenant- and subject-scoped, never retrieved as evidence, and purged by the worker according
+to `Retention:FeedbackDays` and `Retention:ChatDays`. Document text is not copied into those tables
+beyond the answer the user already received, and audit details deliberately exclude text.
+
+## Audit, feedback and retention
+
+Document uploads, deletions, reindexing, ACL changes, chat requests, feedback and history clears
+append tenant-scoped rows to `audit_events` through `IAuditLog`. Audit details contain identifiers,
+outcomes and counts only; they never contain questions, answers or document text. Administrators can
+review the newest events in the admin console or through `GET /api/admin/audit`.
+
+`answer_feedback` stores the question, answer, rating and optional comment for quality review.
+`chat_messages` stores each turn for the signed-in user so a reload restores the conversation. Both
+are deleted by the worker's `RetentionWorker` after the configured windows (`Retention`), and a user
+can delete their own chat history at any time. Audit retention is intentionally longer than chat
+retention because it supports security investigations.
+
 ## Upload and storage
 
 - Allowed extensions are configured (`Ingestion:AllowedExtensions`); content type and size are
@@ -66,6 +85,8 @@ credentials outside local development.
 - Qdrant API key, private network, and restricted collection access.
 - Distributed rate-limit store for multiple API replicas.
 - Backups for PostgreSQL and the document storage volume.
-- Audit events for uploads, deletions, grant changes and admin reads.
+- Ship `audit_events` to the SIEM, restrict direct table access, and verify the retention purge job.
+- Review answer feedback and access logs for quality and misuse; protect stored conversations as
+  personal data under the applicable policy.
 - ACL leakage tests in CI (the security suite) plus periodic live evaluation.
 - Run migrations as a controlled deployment step, not automatically.

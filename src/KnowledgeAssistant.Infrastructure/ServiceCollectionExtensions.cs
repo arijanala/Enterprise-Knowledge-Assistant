@@ -44,6 +44,13 @@ public static class ServiceCollectionExtensions
             .Validate(o => o.Dimensions > 0 && !string.IsNullOrWhiteSpace(o.ModelId), "Embedding configuration is invalid.")
             .ValidateOnStart();
         services.AddOptions<WorkerOptions>().Bind(configuration.GetSection(WorkerOptions.SectionName));
+        services.AddOptions<RetentionOptions>().Bind(configuration.GetSection(RetentionOptions.SectionName))
+            .Validate(o => o.AuditDays is >= 0 and <= 3650 &&
+                           o.ChatDays is >= 0 and <= 3650 &&
+                           o.FeedbackDays is >= 0 and <= 3650 &&
+                           o.PurgeIntervalMinutes is >= 5 and <= 1440,
+                "Retention windows or purge interval are invalid.")
+            .ValidateOnStart();
 
         var connection = configuration.GetConnectionString("Knowledge")
                          ?? "Host=localhost;Database=knowledge;Username=knowledge;Password=local-development-only";
@@ -53,6 +60,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IDocumentRepository, PostgresDocumentRepository>();
         services.AddScoped<IOutboxStore, PostgresOutboxStore>();
         services.AddScoped<OutboxDispatcher>();
+        services.AddScoped<IAuditLog, PostgresAuditLog>();
+        services.AddScoped<IFeedbackStore, PostgresFeedbackStore>();
+        services.AddScoped<IChatHistoryStore, PostgresChatHistoryStore>();
 
         services.AddSingleton<LocalFileDocumentStorage>();
         services.AddSingleton<IDocumentStorage>(sp => sp.GetRequiredService<LocalFileDocumentStorage>());
