@@ -150,9 +150,8 @@ Prometheus service. They cover API/worker scrape failures, RAG error rate and p9
 recheck rejections, ingestion failures and outbox failures. Tune the thresholds to the tenant SLO and
 route them to the on-call system; the file is a starting point, not a paging policy.
 
-CI also builds the API, UI and worker images and scans them with Trivy for critical and high
-vulnerabilities on every push. Tag pushes (`v*`) publish the three images to GHCR; pull requests
-never push.
+CI restores, builds, tests and runs the evaluation gate on every push, checks that EF migrations
+are in sync, and validates the Docker Compose configuration.
 
 ## Resilience
 
