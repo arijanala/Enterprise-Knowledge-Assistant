@@ -25,10 +25,13 @@ public sealed class ApiClient(HttpClient http, TokenService tokens)
     public Task<IReadOnlyList<PrincipalDto>> GetPrincipalsAsync(CancellationToken cancellationToken = default) =>
         GetListAsync<PrincipalDto>("api/admin/users", cancellationToken);
 
-    public async Task<AskResponse> AskAsync(string question, CancellationToken cancellationToken = default)
+    public async Task<AskResponse> AskAsync(
+        string question,
+        IReadOnlyList<ConversationTurnDto>? history = null,
+        CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(HttpMethod.Post, "api/chat/ask",
-            JsonContent.Create(new { question }, options: JsonOptions), cancellationToken);
+            JsonContent.Create(new { question, history }, options: JsonOptions), cancellationToken);
         return await response.Content.ReadFromJsonAsync<AskResponse>(JsonOptions, cancellationToken)
             ?? throw new ApiException(502, "The API returned an empty answer.");
     }

@@ -122,6 +122,9 @@ That separation is the central design choice.
    cannot authorize access.
 5. The model receives the question and permitted passages as untrusted evidence. Its answer returns
    with source references. The model runner has its tools disabled for this answer-generation path.
+6. Follow-up questions may carry the last few answered turns as bounded history
+   (`Retrieval:ConversationMaxTurns`, `Retrieval:ConversationMaxChars`). History helps resolve
+   references such as “that policy”; it is never treated as evidence.
 
 Retrieval quality still depends on the source material, chunking, query, embedding model, and chosen
 language model. Citations show which documents informed an answer; they do not prove that the answer
@@ -136,7 +139,9 @@ the document state itself is the durable ingestion queue.
 
 The worker claims pending rows with PostgreSQL `FOR UPDATE SKIP LOCKED`, so multiple worker instances
 can safely process separate documents. It extracts PDF/DOCX/TXT/MD text, chunks it, and performs
-bounded parallel embedding calls. After Qdrant acknowledges the chunk upserts, the document becomes
+bounded parallel embedding calls. Scanned PDF pages that carry no text layer fall back to local
+Tesseract OCR when `pdftoppm` and `tesseract` are available (both are installed in the worker image;
+see `Pdf` below). After Qdrant acknowledges the chunk upserts, the document becomes
 `Ready`. Failures are recorded and retried according to configured limits. Stale processing leases
 are recovered after worker interruptions.
 
@@ -330,6 +335,7 @@ Protection keys across UI replicas, and run migrations as a controlled deploymen
 | `ConnectionStrings:Knowledge` | PostgreSQL connection. |
 | `Database:AutoMigrate` | Local convenience for applying schema migrations at startup. |
 | `Ingestion` | File limits, chunk size/overlap, embedding concurrency, retries, and accepted extensions. |
+| `Pdf` | OCR fallback for scanned PDFs: enable switch, raster dimension, time budget, language, and tool paths. |
 | `Retrieval` | Hybrid retrieval, result/candidate limits, Qdrant BM25 candidates, reranking, RRF weights, and prompt version. |
 | `OpenCode` | Executable, model, output format, working directory, timeout, concurrency, and output limit. |
 | `Storage:RootPath` | Shared source-document storage root. |

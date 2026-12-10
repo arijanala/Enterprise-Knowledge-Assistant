@@ -81,8 +81,18 @@ RUN dotnet publish src/KnowledgeAssistant.Api/KnowledgeAssistant.Api.csproj \
     && dotnet publish src/KnowledgeAssistant.Ui/KnowledgeAssistant.Ui.csproj \
         --configuration Release --output /out/ui --no-restore
 
+# ---------- worker runtime with local OCR tools ----------
+# Scanned PDFs with no text layer fall back to pdftoppm + Tesseract. Both tools are optional at
+# runtime: when they are missing the worker keeps whatever text PdfPig could extract.
+FROM runtime AS worker-runtime
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr \
+    && rm -rf /var/lib/apt/lists/*
+USER app
+
 # ---------- worker image (no LLM/OpenCode dependency) ----------
-FROM runtime AS worker
+FROM worker-runtime AS worker
 COPY --from=build --chown=app:app /out/worker ./
 ENV Worker__MetricsUrl=http://+:8080
 USER app

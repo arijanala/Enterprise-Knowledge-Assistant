@@ -15,6 +15,24 @@ public sealed class IngestionOptions
     public string[] AllowedExtensions { get; set; } = [".pdf", ".docx", ".txt", ".md"];
 }
 
+/// <summary>
+/// PDF extraction settings. OCR is only used for pages that carry no text layer, so text PDFs
+/// keep the fast PdfPig path.
+/// </summary>
+public sealed class PdfOptions
+{
+    public const string SectionName = "Pdf";
+    /// <summary>Rasterize and OCR pages PdfPig returns no text for.</summary>
+    public bool OcrFallback { get; set; } = true;
+    /// <summary>Longest edge, in pixels, that the page is rasterized to before OCR.</summary>
+    public int OcrMaxDimension { get; set; } = 2400;
+    /// <summary>Total OCR budget per document, including time waiting for the OCR slot.</summary>
+    public int OcrTimeoutSeconds { get; set; } = 180;
+    public string OcrLanguage { get; set; } = "eng";
+    public string PdfToPpmPath { get; set; } = "pdftoppm";
+    public string TesseractPath { get; set; } = "tesseract";
+}
+
 public sealed class RetrievalOptions
 {
     public const string SectionName = "Retrieval";
@@ -29,6 +47,10 @@ public sealed class RetrievalOptions
     public int MaxKeywordCandidates { get; set; } = 150;
     public int RrfRankConstant { get; set; } = 60;
     public double RerankWeight { get; set; } = 1.5;
+    /// <summary>Prior turns a client may send for follow-up questions. 0 disables conversation memory.</summary>
+    public int ConversationMaxTurns { get; set; } = 3;
+    /// <summary>Combined character budget for the accepted prior turns.</summary>
+    public int ConversationMaxChars { get; set; } = 6000;
     public string PromptVersion { get; set; } = RagPromptBuilder.CurrentVersion;
 }
 

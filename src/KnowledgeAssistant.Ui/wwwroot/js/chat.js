@@ -11,6 +11,18 @@
         log.scrollTop = log.scrollHeight;
     };
 
+    // Prior turns let follow-up questions resolve references. Only answered turns are kept, and
+    // the API re-validates the turn count and size server-side.
+    const history = [];
+    const maxHistoryTurns = 3;
+
+    const remember = (question, answer) => {
+        history.push({ question, answer });
+        while (history.length > maxHistoryTurns) {
+            history.shift();
+        }
+    };
+
     const message = (role, text, tone) => {
         const article = document.createElement("div");
         article.className = "message message-" + role + (tone ? " message-" + tone : "");
@@ -82,6 +94,10 @@
 
         const body = new FormData(form);
         body.set("Question", question);
+        history.forEach((turn, index) => {
+            body.set("History[" + index + "].Question", turn.question);
+            body.set("History[" + index + "].Answer", turn.answer);
+        });
 
         message("user", question);
         input.value = "";
@@ -121,6 +137,9 @@
                 data.outcome === "no_evidence" ? "notice" : null);
             addOutcome(article, data.outcome);
             addSources(article, data.sources);
+            if (data.outcome === "answered" && typeof data.answer === "string") {
+                remember(question, data.answer);
+            }
         } catch {
             pending.remove();
             message("assistant", "Could not reach the UI server. Check that the stack is still running.", "error");

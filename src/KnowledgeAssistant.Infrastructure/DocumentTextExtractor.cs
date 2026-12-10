@@ -4,12 +4,19 @@ using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using KnowledgeAssistant.Application;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using UglyToad.PdfPig;
 
 namespace KnowledgeAssistant.Infrastructure;
 
-/// <summary>Dispatches to PdfPig, Open XML or plain-text extraction based on file extension.</summary>
-public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
+/// <summary>
+/// Dispatches to PdfPig, Open XML or plain-text extraction based on file extension. PDF pages
+/// without a text layer fall back to local OCR when it is configured and available.
+/// </summary>
+public sealed partial class DocumentTextExtractor(
+    IOptions<PdfOptions>? options = null,
+    ILogger<DocumentTextExtractor>? logger = null) : IDocumentTextExtractor
 {
     public const int MaxExtractedChars = 5_000_000;
     public const int MaxPdfPages = 2_000;
@@ -23,33 +30,98 @@ public sealed partial class DocumentTextExtractor : IDocumentTextExtractor
         ct.ThrowIfCancellationRequested();
         if (content.CanSeek) content.Position = 0;
         var extension = Path.GetExtension(fileName).ToLowerInvariant();
-        var text = extension switch
+        string text;
+        switch (extension)
         {
-            ".pdf" => ExtractPdf(content, ct),
-            ".docx" => ExtractDocx(content, ct),
-            ".txt" or ".md" => await ReadTextAsync(content, ct),
-            _ => throw new DocumentValidationException($"Unsupported document type '{extension}'.")
-        };
+            case ".pdf":
+                text = await ExtractPdfAsync(content, ct);
+                break;
+            case ".docx":
+                text = ExtractDocx(content, ct);
+                break;
+            case ".txt":
+            case ".md":
+                text = await ReadTextAsync(content, ct);
+                break;
+            default:
+                throw new DocumentValidationException($"Unsupported document type '{extension}'.");
+        }
         return Normalize(text);
     }
 
-    private static string ExtractPdf(Stream content, CancellationToken ct)
+    private async Task<string> ExtractPdfAsync(Stream content, CancellationToken ct)
     {
-        var sb = new StringBuilder();
-        using var document = PdfDocument.Open(content);
-        if (document.NumberOfPages > MaxPdfPages)
-            throw new DocumentValidationException($"PDF exceeds the {MaxPdfPages} page limit.");
-
-        foreach (var page in document.GetPages())
+        var pages = new SortedDictionary<int, string>();
+        int pageCount;
+        using (var document = PdfDocument.Open(content))
         {
-            ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(page.Text)) continue;
-            if (sb.Length + page.Text.Length > MaxExtractedChars)
+            pageCount = document.NumberOfPages;
+            if (pageCount > MaxPdfPages)
+                throw new DocumentValidationException($"PDF exceeds the {MaxPdfPages} page limit.");
+
+            foreach (var page in document.GetPages())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!string.IsNullOrWhiteSpace(page.Text)) pages[page.Number] = page.Text;
+            }
+        }
+
+        await ApplyOcrFallbackAsync(content, pages, pageCount, ct);
+
+        var sb = new StringBuilder();
+        foreach (var page in pages)
+        {
+            if (sb.Length + page.Value.Length > MaxExtractedChars)
                 throw new DocumentValidationException($"Extracted text exceeds the {MaxExtractedChars} character limit.");
-            sb.AppendLine(page.Text);
+            sb.AppendLine(page.Value);
             sb.AppendLine();
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Scanned PDFs carry no text layer. When OCR is enabled, pages PdfPig returned nothing for are
+    /// rasterized and read locally; any failure keeps the text already extracted.
+    /// </summary>
+    private async Task ApplyOcrFallbackAsync(
+        Stream content,
+        SortedDictionary<int, string> pages,
+        int pageCount,
+        CancellationToken ct)
+    {
+        var pdfOptions = options?.Value ?? new PdfOptions();
+        if (!pdfOptions.OcrFallback) return;
+
+        var pagesWithoutText = Enumerable.Range(1, Math.Min(pageCount, MaxPdfPages))
+            .Where(page => !pages.ContainsKey(page))
+            .ToArray();
+        if (pagesWithoutText.Length == 0) return;
+
+        if (!content.CanSeek)
+        {
+            logger?.LogWarning(
+                "{PageCount} PDF page(s) have no text layer and the stream is not seekable; skipping OCR.",
+                pagesWithoutText.Length);
+            return;
+        }
+
+        // PdfPig consumed the stream; rewind so the rasterizer receives the original bytes.
+        content.Position = 0;
+        using var buffer = new MemoryStream();
+        await content.CopyToAsync(buffer, ct);
+
+        var recognized = await PdfPageOcr.RecognizeAsync(
+            pdfOptions, logger, buffer.ToArray(), pagesWithoutText, ct);
+        foreach (var (pageNumber, text) in recognized) pages[pageNumber] = text;
+
+        if (recognized.Count > 0)
+            logger?.LogInformation(
+                "OCR recovered text for {OcrPageCount} of {PageCount} PDF page(s) without a text layer.",
+                recognized.Count, pagesWithoutText.Length);
+        else
+            logger?.LogWarning(
+                "OCR recovered no text for {PageCount} PDF page(s) without a text layer.",
+                pagesWithoutText.Length);
     }
 
     private static string ExtractDocx(Stream content, CancellationToken ct)

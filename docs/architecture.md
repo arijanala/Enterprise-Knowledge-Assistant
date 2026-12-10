@@ -51,9 +51,12 @@ that can be rebuilt from PostgreSQL and the stored originals.
 4. Search Qdrant with a mandatory tenant filter and an ACL OR predicate.
 5. Recheck every candidate chunk against PostgreSQL document state and grants
    (`AccessScope.CanRead`). This is the authoritative control.
-6. Generate an answer from permitted passages only.
-7. Return the answer and deduplicated sources. No evidence yields a fixed abstention.
-8. Dependency failures return safe Problem Details plus a correlation/trace ID.
+6. Optional bounded history (`Retrieval:ConversationMaxTurns`/`ConversationMaxChars`) resolves
+   follow-up references in the retrieval query and the `rag-v3` prompt; it never authorizes access
+   or substitutes for evidence.
+7. Generate an answer from permitted passages only.
+8. Return the answer and deduplicated sources. No evidence yields a fixed abstention.
+9. Dependency failures return safe Problem Details plus a correlation/trace ID.
 
 The ACL recheck in step 5 is what makes revocation immediately effective: even if a Qdrant payload
 still lists a revoked principal, PostgreSQL denies it. Qdrant synchronization is still required for

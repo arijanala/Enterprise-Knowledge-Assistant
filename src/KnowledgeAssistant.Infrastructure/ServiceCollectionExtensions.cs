@@ -19,8 +19,18 @@ public static class ServiceCollectionExtensions
                            o.CandidateMultiplier is >= 1 and <= 10 && o.MaxCandidateChunks >= o.MaxLimit &&
                            o.MaxKeywordCandidates is >= 20 and <= 5000 && o.RrfRankConstant > 0 &&
                            o.RerankWeight is >= 0.1 and <= 5 &&
+                           o.ConversationMaxTurns is >= 0 and <= 10 &&
+                           o.ConversationMaxChars is >= 0 and <= 200_000 &&
                            RagPromptBuilder.KnownVersions.Contains(o.PromptVersion),
                 "Retrieval limits, candidate pool, fusion settings or prompt version are invalid.")
+            .ValidateOnStart();
+        services.AddOptions<PdfOptions>().Bind(configuration.GetSection(PdfOptions.SectionName))
+            .Validate(o => o.OcrMaxDimension is >= 600 and <= 5000 &&
+                           o.OcrTimeoutSeconds is >= 1 and <= 600 &&
+                           IsValidOcrLanguage(o.OcrLanguage) &&
+                           !string.IsNullOrWhiteSpace(o.PdfToPpmPath) &&
+                           !string.IsNullOrWhiteSpace(o.TesseractPath),
+                "PDF OCR settings are invalid.")
             .ValidateOnStart();
         services.AddOptions<OpenCodeOptions>().Bind(configuration.GetSection(OpenCodeOptions.SectionName))
             .Validate(o => o.TimeoutSeconds is >= 5 and <= 600 && o.MaxConcurrency is >= 1 and <= 16 && o.MaxOutputChars > 0 && (o.Format.Equals("json", StringComparison.OrdinalIgnoreCase) || o.Format.Equals("text", StringComparison.OrdinalIgnoreCase)),
@@ -105,4 +115,8 @@ public static class ServiceCollectionExtensions
 
         return services;
     }
+
+    /// <summary>Tesseract language names are short tokens such as <c>eng</c> or <c>deu+eng</c>.</summary>
+    private static bool IsValidOcrLanguage(string? value) =>
+        value is { Length: > 0 and <= 32 } && value.All(c => char.IsLetterOrDigit(c) || c is '_' or '+' or '-');
 }

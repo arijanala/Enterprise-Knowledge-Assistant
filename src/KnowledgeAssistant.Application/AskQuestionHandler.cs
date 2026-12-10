@@ -26,6 +26,41 @@ public sealed class AskQuestionHandler(
         return new AskResponse(result.Answer, result.Sources, result.Outcome);
     }
 
+    private static string Truncate(string value, int maxChars) =>
+        value.Length <= maxChars ? value : value[..maxChars];
+
+    /// <summary>
+    /// Bounds caller-supplied history before it reaches the model. The limits are enforced here
+    /// rather than in the endpoint so every caller (API, evaluation) sees the same rules.
+    /// </summary>
+    private static IReadOnlyList<ConversationTurn> PrepareHistory(
+        IReadOnlyList<ConversationTurn>? requested, RetrievalOptions retrievalOptions)
+    {
+        if (requested is null || requested.Count == 0 || retrievalOptions.ConversationMaxTurns == 0)
+            return [];
+
+        if (requested.Count > retrievalOptions.ConversationMaxTurns)
+            throw new DocumentValidationException(
+                $"At most {retrievalOptions.ConversationMaxTurns} prior turns are allowed.");
+
+        var bounded = new List<ConversationTurn>(requested.Count);
+        var characters = 0;
+        foreach (var turn in requested)
+        {
+            var questionText = (turn.Question ?? string.Empty).Trim();
+            var answerText = (turn.Answer ?? string.Empty).Trim();
+            if (questionText.Length == 0 || answerText.Length == 0) continue;
+            characters += questionText.Length + answerText.Length;
+            bounded.Add(new ConversationTurn(questionText, answerText));
+        }
+
+        if (characters > retrievalOptions.ConversationMaxChars)
+            throw new DocumentValidationException(
+                $"Conversation history exceeds the {retrievalOptions.ConversationMaxChars}-character limit.");
+
+        return bounded;
+    }
+
     public async Task<RagResult> HandleDetailedAsync(AskRequest request, AccessScope scope, CancellationToken ct)
     {
         var question = request.Question.Trim();
@@ -34,6 +69,14 @@ public sealed class AskQuestionHandler(
 
         var started = Stopwatch.GetTimestamp();
         var retrievalOptions = options.Value;
+        var history = PrepareHistory(request.History, retrievalOptions);
+
+        // A follow-up such as "and for managers?" carries its subject in the previous turn.
+        // Blend only the latest turn into the retrieval query; reranking below still uses the
+        // current question so stale subjects do not outrank this turn's evidence.
+        var retrievalQuestion = history.Count == 0
+            ? question
+            : $"{question}\n{history[^1].Question}\n{Truncate(history[^1].Answer, 500)}";
         var limit = Math.Clamp(request.Limit ?? retrievalOptions.DefaultLimit, 1, retrievalOptions.MaxLimit);
         var candidateLimit = retrievalOptions.Hybrid || retrievalOptions.Rerank
             ? Math.Min(retrievalOptions.MaxCandidateChunks, Math.Max(limit, limit * retrievalOptions.CandidateMultiplier))
@@ -46,11 +89,12 @@ public sealed class AskQuestionHandler(
         activity?.SetTag("rag.retrieval.hybrid", retrievalOptions.Hybrid);
         activity?.SetTag("rag.retrieval.rerank", retrievalOptions.Rerank);
         activity?.SetTag("rag.prompt.version", retrievalOptions.PromptVersion);
+        activity?.SetTag("rag.history.turns", history.Count);
 
         try
         {
             var retrievalStarted = Stopwatch.GetTimestamp();
-            var chunks = await search.SearchAsync(question, scope, candidateLimit, ct);
+            var chunks = await search.SearchAsync(retrievalQuestion, scope, candidateLimit, ct);
             RagTelemetry.RetrievalDuration.Record(Stopwatch.GetElapsedTime(retrievalStarted).TotalSeconds);
             activity?.SetTag("rag.retrieved_chunks", chunks.Count);
 
@@ -111,7 +155,8 @@ public sealed class AskQuestionHandler(
             activity?.SetTag("rag.authorized_documents", authorizedIds.Length);
 
             var generationStarted = Stopwatch.GetTimestamp();
-            var response = await llm.GenerateAsync(new LlmRequest(question, authorized, retrievalOptions.PromptVersion), ct);
+            var response = await llm.GenerateAsync(
+                new LlmRequest(question, authorized, retrievalOptions.PromptVersion, history), ct);
             RagTelemetry.GenerationDuration.Record(Stopwatch.GetElapsedTime(generationStarted).TotalSeconds);
             RagTelemetry.RetrievedChunks.Record(authorized.Count);
 

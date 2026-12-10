@@ -1,3 +1,4 @@
+using KnowledgeAssistant.Ui.Models;
 using KnowledgeAssistant.Ui.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -11,6 +12,13 @@ public sealed class ChatModel(ApiClient api) : PageModel
     [BindProperty]
     public string Question { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Prior turns rendered by the browser. They are re-validated and bounded by the API; the
+    /// UI only sends the last few so a long conversation does not grow the request forever.
+    /// </summary>
+    [BindProperty]
+    public List<ConversationTurnDto> History { get; set; } = [];
+
     public void OnGet()
     {
     }
@@ -23,7 +31,12 @@ public sealed class ChatModel(ApiClient api) : PageModel
 
         try
         {
-            var response = await api.AskAsync(question, cancellationToken);
+            var history = History
+                .Where(turn => !string.IsNullOrWhiteSpace(turn.Question) && !string.IsNullOrWhiteSpace(turn.Answer))
+                .Select(turn => new ConversationTurnDto(turn.Question.Trim(), turn.Answer.Trim()))
+                .TakeLast(3)
+                .ToArray();
+            var response = await api.AskAsync(question, history, cancellationToken);
             return new JsonResult(new
             {
                 answer = response.Answer,

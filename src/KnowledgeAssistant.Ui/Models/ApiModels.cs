@@ -34,6 +34,8 @@ public sealed record SourceDto(Guid DocumentId, string Name);
 
 public sealed record AskResponse(string Answer, IReadOnlyList<SourceDto> Sources, string Outcome);
 
+public sealed record ConversationTurnDto(string Question, string Answer);
+
 public sealed record PermissionInputDto(string PrincipalType, string PrincipalId);
 
 public sealed record UploadEnvelope(DocumentDto Document, bool Duplicate);

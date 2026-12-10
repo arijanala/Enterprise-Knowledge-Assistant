@@ -2,11 +2,20 @@ using KnowledgeAssistant.Domain;
 
 namespace KnowledgeAssistant.Application;
 
-public sealed record AskRequest(string Question, int? Limit = null);
+public sealed record AskRequest(string Question, int? Limit = null, IReadOnlyList<ConversationTurn>? History = null);
+public sealed record ConversationTurn(string Question, string Answer);
 public sealed record SourceReference(Guid DocumentId, string Name);
 public sealed record AskResponse(string Answer, IReadOnlyList<SourceReference> Sources, string Outcome);
 
-public sealed record LlmRequest(string Question, IReadOnlyList<RetrievedChunk> Context, string PromptVersion)
+/// <summary>
+/// History is caller-supplied context for resolving references ("that policy"). It is never
+/// evidence: retrieval and generation still depend on freshly authorized chunks only.
+/// </summary>
+public sealed record LlmRequest(
+    string Question,
+    IReadOnlyList<RetrievedChunk> Context,
+    string PromptVersion,
+    IReadOnlyList<ConversationTurn>? History = null)
 {
     public string BuildPrompt() => RagPromptBuilder.Build(this);
 }
